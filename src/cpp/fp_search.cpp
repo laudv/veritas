@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 
 namespace veritas {
 
@@ -54,12 +55,31 @@ struct SolutionImpl {
     SolutionImpl(State&& s, double t) : state(std::move(s)), time(t) {}
 };
 
+/**
+ * `H::Payload` if heuristic H stores data per state (see
+ * PointerOutputHeuristic::payload), void otherwise.
+ */
+template <typename H, typename = void>
+struct heuristic_payload { using type = void; };
+
+template <typename H>
+struct heuristic_payload<H, std::void_t<typename H::Payload>> {
+    using type = typename H::Payload;
+};
+
 template <typename Heuristic>
 class SearchImpl : public Search {
 private:
     using State = typename Heuristic::State;
     using OpenIsWorseT = typename Heuristic::OpenIsWorseT;
     using FocalIsWorseT = typename Heuristic::FocalIsWorseT;
+    using Payload = typename heuristic_payload<Heuristic>::type;
+    static constexpr bool HAS_PAYLOAD = !std::is_void_v<Payload>;
+
+    // The heuristic's per-state data, stored next to the boxes in `store_`
+    // and under the same `config.max_memory` budget. Empty and never used if
+    // the heuristic has no payload.
+    BlockStore<std::conditional_t<HAS_PAYLOAD, Payload, char>> payload_store_;
 
     std::vector<State> open_;
     std::vector<size_t> focal_;
@@ -79,6 +99,7 @@ public:
     SearchImpl(const Config& config, std::shared_ptr<Heuristic> h,
             const AddTree& at, const FlatBox& prune_box)
         : Search(config, at, prune_box)
+        , payload_store_{HAS_PAYLOAD ? config.memory_min_block_size : 0}
         , open_{}
         , focal_{}
         , solutions_{}
@@ -87,9 +108,18 @@ public:
         , leafiter_{}
         , boxbuf_{}
         , is_oom_{false}
-        , heuristic{std::move(h)} { init_(); }
+        , heuristic{std::move(h)}
+    {
+        if (config.max_memory < get_allocated_memory_())
+            throw std::runtime_error("max_memory too low");
+        init_();
+    }
 
   public: // virtual Search methods
+
+    size_t get_used_memory() const override {
+        return Search::get_used_memory() + payload_store_.get_used_mem_size();
+    }
 
     StopReason step() override {
         return step_(); // call the non-virtual step_
@@ -184,18 +214,32 @@ public:
     }
 
 private:
+    size_t get_allocated_memory_() const {
+        return store_.get_mem_size() + payload_store_.get_mem_size();
+    }
+
     size_t get_remaining_unallocated_memory_() const {
 #if VERITAS_SANITY_CHECKS
-        if (config.max_memory < store_.get_mem_size())
+        if (config.max_memory < get_allocated_memory_())
             throw std::runtime_error("max memory underflow");
 #endif
-        return config.max_memory - store_.get_mem_size();
+        return config.max_memory - get_allocated_memory_();
+    }
+
+    /** Store the heuristic's payload for `state`, see heuristic_payload. */
+    void store_payload_(State& state) {
+        if constexpr (HAS_PAYLOAD) {
+            state.payload = payload_store_.store(
+                    heuristic->payload(), get_remaining_unallocated_memory_());
+        }
     }
 
     void init_() {
         State initial_state;
         bool success = heuristic->update_scores(atfp_, prune_box_,
                                                initial_state);
+        if (success)
+            store_payload_(initial_state);
         push_to_open_if_valid_(std::move(initial_state), success);
     }
 
@@ -305,6 +349,8 @@ private:
         new_state.box = BoxRefFp(ref.begin, ref.end);
         bool success = heuristic->update_scores(atfp_, prune_box_, parent,
                                                 leaf_id, new_state);
+        if (success)
+            store_payload_(new_state);
 
         push_to_open_if_valid_(std::move(new_state), success);
     }

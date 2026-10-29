@@ -50,9 +50,53 @@ int test_memory1() {
     return result;
 }
 
+/**
+ * The pointer heuristic's per-state payload shares the max_memory budget with
+ * the boxes, and get_used_memory() counts both. The basic and pointer
+ * searches visit the same states and store the same boxes, so after the same
+ * number of steps, the pointer search must report more memory than the basic
+ * search (its payload), and at OUT_OF_MEMORY, boxes and payload together must
+ * fit in max_memory.
+ */
+int test_memory_pointer() {
+    AddTree at = read_addtree("rf-img-multiclass.json").make_singleclass(0);
+
+    auto get_search = [&](HeuristicType h) {
+        Config config(h);
+        config.max_memory = 256 * 1024;
+        config.memory_min_block_size = 16 * 1024;
+        config.stop_when_optimal = false;
+        return config.get_search(at, {});
+    };
+
+    auto pointer = get_search(HeuristicType::MAX_POINTER_OUTPUT);
+    StopReason done = StopReason::NONE;
+    while (done != StopReason::NO_MORE_OPEN && done != StopReason::OUT_OF_MEMORY)
+        done = pointer->steps(100);
+
+    // The basic search for the same number of steps, i.e. the same states.
+    auto basic = get_search(HeuristicType::MAX_OUTPUT);
+    basic->steps(pointer->stats.num_steps);
+
+    std::cout << "  after " << pointer->stats.num_steps << " steps: pointer "
+        << done << ", memory " << pointer->get_used_memory() / 1024
+        << "/" << pointer->config.max_memory / 1024 << ", basic memory "
+        << basic->get_used_memory() / 1024 << std::endl;
+
+    bool result = done == StopReason::OUT_OF_MEMORY
+        && basic->stats.num_steps == pointer->stats.num_steps
+        && pointer->get_used_memory() > basic->get_used_memory()
+        && pointer->get_used_memory() <= pointer->config.max_memory
+        ;
+
+    std::cout << "test_memory_pointer " << result << std::endl;
+    return result;
+}
+
 int main_memory() {
     int result = 1
         && test_memory1()
+        && test_memory_pointer()
         ;
     return !result;
 }

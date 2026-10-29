@@ -232,7 +232,7 @@ public: // abstract interface methods
 
 public:
     double time_since_start() const;
-    size_t get_used_memory() const;
+    virtual size_t get_used_memory() const;
 
     const AddTree& get_addtree() const;
 

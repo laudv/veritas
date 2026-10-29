@@ -509,8 +509,8 @@ struct MultiOutputHeuristic {
 };
 
 /** Same shape as OutputState, plus a per-tree pointer into the tree's
- * best-first sorted leaves (see PointerOutputHeuristic), backed by an arena
- * owned by the heuristic. */
+ * best-first sorted leaves (see PointerOutputHeuristic). The pointers are
+ * stored by SearchImpl (fp_search.cpp), see PointerOutputHeuristic::payload. */
 template <typename PtrT>
 struct PointerOutputState {
     FloatT gscore;
@@ -518,7 +518,7 @@ struct PointerOutputState {
     FloatT fscore;
     int next_tree;
     BoxRefFp box;
-    typename BlockStore<PtrT>::Ref pointers;
+    typename BlockStore<PtrT>::Ref payload; // the pointers, one per tree
 
     FloatT open_score() const { return gscore + hscore; }
     FloatT focal_score() const { return fscore; }
@@ -533,7 +533,7 @@ struct PointerOutputState {
         , fscore{}
         , next_tree{-1}
         , box{}
-        , pointers{}
+        , payload{}
     {}
 };
 
@@ -562,6 +562,10 @@ struct PointerOutputState {
  * order as in BasicOutputHeuristic, so the scores can differ from Basic's in
  * the last bits.
  *
+ * The pointers are the heuristic's per-state payload: update_scores fills
+ * `payload()`, and SearchImpl stores it next to the state's box, under the
+ * same `Config::max_memory` budget.
+ *
  * PtrT is uint8_t or uint16_t; Config::get_search picks the smallest that
  * fits the largest tree (see `max_num_leaves`).
  */
@@ -571,6 +575,7 @@ struct PointerOutputHeuristic {
     using OpenIsWorseT = OpenIsWorse;
     using FocalIsWorseT = FocalIsWorse;
     using SelfT = PointerOutputHeuristic<OpenIsWorse, FocalIsWorse, PtrT>;
+    using Payload = PtrT;
 
     static_assert(std::is_unsigned_v<PtrT>);
     static constexpr PtrT RESOLVED = std::numeric_limits<PtrT>::max();
@@ -608,38 +613,29 @@ struct PointerOutputHeuristic {
     std::vector<size_t> rank_offset_begin_; // feature f: rank_offsets_[rank_offset_begin_[f] + rank]
     std::vector<size_t> rank_offsets_;
 
-    size_t max_memory_;
-    BlockStore<PtrT> pointer_store_;
-
     // Reused scratch buffers -- avoid a heap allocation on every state.
-    std::vector<PtrT> buf_;
+    std::vector<PtrT> buf_; // the pointers of the state last updated
     FlatBoxFp parent_flatbox_; // flatbox of the state last passed to prepare_expand
     FlatBoxFp child_flatbox_; // == parent_flatbox_ between update_scores calls
     std::vector<FeatId> refined_feats_;
     std::vector<uint8_t> touched_;
     std::vector<uint32_t> touched_trees_;
 
-    PointerOutputHeuristic(const Config& conf)
+    PointerOutputHeuristic()
         : open_isworse{}
         , focal_isworse{}
         , leafiter{}
-        , max_memory_{conf.max_memory}
-        , pointer_store_{conf.memory_min_block_size}
     {}
 
-    static std::shared_ptr<SelfT> create(const Config& conf, const AddTree& /*at*/) {
-        return std::make_shared<SelfT>(conf);
+    static std::shared_ptr<SelfT> create(const Config& /*conf*/, const AddTree& /*at*/) {
+        return std::make_shared<SelfT>();
     }
 
     /**
-     * Remaining memory for pointer_store_. The store has its own budget of
-     * up to `max_memory_`, independent of the search's box store, so a
-     * search can use up to twice `Config::max_memory` in total.
+     * The pointers of the state last passed to update_scores. SearchImpl
+     * stores them in `state.payload` after a successful update_scores.
      */
-    size_t get_remaining_capacity() const {
-        size_t used = pointer_store_.get_mem_size();
-        return used < max_memory_ ? max_memory_ - used : 0;
-    }
+    const std::vector<PtrT>& payload() const { return buf_; }
 
     size_t num_features() const { return feat_begin_.size() - 1; }
 
@@ -821,8 +817,8 @@ struct PointerOutputHeuristic {
     }
 
     /**
-     * Fill hscore and next_tree of `state` from buf_, and store buf_ on the
-     * state. gscore and fscore are already up to date.
+     * Fill hscore and next_tree of `state` from buf_. gscore and fscore are
+     * already up to date.
      */
     bool finalize_state(State& state) {
         using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
@@ -842,7 +838,6 @@ struct PointerOutputHeuristic {
             }
         }
 
-        state.pointers = pointer_store_.store(buf_, get_remaining_capacity());
         return true;
     }
 
@@ -879,7 +874,7 @@ struct PointerOutputHeuristic {
      */
     bool update_scores(const AddTreeFp& at, const FlatBoxFp& /*prune_box*/,
                        const State& parent, NodeId leaf_id, State& state) {
-        std::copy(parent.pointers.begin, parent.pointers.end, buf_.begin());
+        std::copy(parent.payload.begin, parent.payload.end, buf_.begin());
         state.gscore = parent.gscore;
         state.fscore = parent.fscore;
 

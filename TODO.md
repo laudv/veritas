@@ -75,8 +75,9 @@
 
   Pointers are 8 bit when all trees have at most 255 leaves, otherwise
   16 bit (`Config::get_search`); the maximum value marks a resolved tree.
-  Per-state memory: T bytes (8 bit). Its arena has its own budget of up to
-  `config.max_memory`, independent of the box arena.
+  Per-state memory: T bytes (8 bit), stored by `SearchImpl` as the
+  heuristic's per-state payload next to the boxes, under the same
+  `config.max_memory` budget.
 
   Measured (500 trees, 2 GB max_memory, 10 s timeout): 0.8-1.0 us/step vs
   22-32 us/step for `MAX_OUTPUT`, 10-31x faster to the optimum, same step
@@ -91,9 +92,8 @@
   the parent state (more bookkeeping, worse worst case).
 - [ ] Open for `PointerOutputHeuristic`: `CountingOutputHeuristic`/
   `MultiOutputHeuristic` variants (the multi-output bound is a per-class
-  vector, needs a per-class leaf order), unifying the two arenas' memory
-  budgets, and enumerating the children of a state from the pointer
-  structure instead of with `LeafIter`.
+  vector, needs a per-class leaf order), and enumerating the children of a
+  state from the pointer structure instead of with `LeafIter`.
 - [x] `push_solution_` kept the solution list sorted by insertion sort, which
   is quadratic: focal search finds solutions in roughly improving order.
   Now sorted lazily (sorted prefix + merge on access).
