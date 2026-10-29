@@ -1,13 +1,14 @@
-"""Time to optimum: MAX/MIN_OUTPUT vs the _INCREMENTAL_ and _EXPAND_CACHED_ variants on sklearn RFs.
+"""Time to optimum: MAX/MIN_OUTPUT vs MAX/MIN_POINTER_OUTPUT.
 
-Task: find the max (min) RF output within an L-inf box of the given radius
+Models are sklearn RFs (`--model rf`) or XGBoost regressors (`--model xgb`).
+Task: find the max (min) ensemble output within an L-inf box of the given radius
 around a test point. Each search runs until is_optimal(), until it stops for
 another reason (out of memory, no more open states), or until the timeout.
 Prints one CSV row per (ensemble size, direction, point, heuristic).
 `same_opt` compares each run's optimum with the basic heuristic's.
 
 Usage:
-    python benchmarks/bench_incremental_time_to_optimal.py \
+    python benchmarks/bench_time_to_optimal.py \
         --sizes 50,200,500,1000 --radius 0.02 --timeout 20
 """
 import argparse
@@ -23,11 +24,9 @@ from veritas import Config, HeuristicType, Interval, StopReason
 # The first heuristic per direction is the baseline for `same_opt`.
 HEURISTICS = {
     "max": {"basic": HeuristicType.MAX_OUTPUT,
-            "incremental": HeuristicType.MAX_INCREMENTAL_OUTPUT,
-            "expand_cached": HeuristicType.MAX_EXPAND_CACHED_OUTPUT},
+            "pointer": HeuristicType.MAX_POINTER_OUTPUT},
     "min": {"basic": HeuristicType.MIN_OUTPUT,
-            "incremental": HeuristicType.MIN_INCREMENTAL_OUTPUT,
-            "expand_cached": HeuristicType.MIN_EXPAND_CACHED_OUTPUT},
+            "pointer": HeuristicType.MIN_POINTER_OUTPUT},
 }
 
 
@@ -55,7 +54,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sizes", default="50,200,500,1000",
                         help="comma-separated numbers of trees")
-    parser.add_argument("--depth", type=int, default=8)
+    parser.add_argument("--model", choices=["rf", "xgb"], default="rf")
+    parser.add_argument("--depth", type=int, default=None,
+                        help="max tree depth (default: 8 for rf, 6 for xgb)")
     parser.add_argument("--points", type=int, default=5,
                         help="number of test points per ensemble size")
     parser.add_argument("--radius", type=float, default=0.02)
@@ -65,6 +66,7 @@ def main():
     args = parser.parse_args()
 
     sizes = [int(x) for x in args.sizes.split(",")]
+    depth = args.depth or (8 if args.model == "rf" else 6)
     max_memory = int(args.max_memory_gb * 1024**3)
 
     X, y = make_friedman1(n_samples=5000, n_features=10, noise=1.0,
@@ -75,9 +77,14 @@ def main():
     print("trees,dir,point,heuristic,time,steps,us_per_step,status,same_opt",
           flush=True)
     for n in sizes:
-        rf = RandomForestRegressor(n_estimators=n, max_depth=args.depth,
-                                   n_jobs=-1, random_state=0).fit(X, y)
-        at = veritas.get_addtree(rf, silent=True)
+        if args.model == "rf":
+            model = RandomForestRegressor(n_estimators=n, max_depth=depth,
+                                          n_jobs=-1, random_state=0).fit(X, y)
+        else:
+            from xgboost import XGBRegressor
+            model = XGBRegressor(n_estimators=n, max_depth=depth,
+                                 learning_rate=0.1, random_state=0).fit(X, y)
+        at = veritas.get_addtree(model, silent=True)
         for d, hs in HEURISTICS.items():
             for p, x in enumerate(points):
                 box = [(i, Interval(v - args.radius, v + args.radius))

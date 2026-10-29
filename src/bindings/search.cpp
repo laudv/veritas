@@ -21,10 +21,8 @@ void init_search(py::module &m) {
         .value("MIN_OUTPUT",          HeuristicType::MIN_OUTPUT)
         .value("MAX_COUNTING_OUTPUT", HeuristicType::MAX_COUNTING_OUTPUT)
         .value("MIN_COUNTING_OUTPUT", HeuristicType::MIN_COUNTING_OUTPUT)
-        .value("MAX_INCREMENTAL_OUTPUT", HeuristicType::MAX_INCREMENTAL_OUTPUT)
-        .value("MIN_INCREMENTAL_OUTPUT", HeuristicType::MIN_INCREMENTAL_OUTPUT)
-        .value("MAX_EXPAND_CACHED_OUTPUT", HeuristicType::MAX_EXPAND_CACHED_OUTPUT)
-        .value("MIN_EXPAND_CACHED_OUTPUT", HeuristicType::MIN_EXPAND_CACHED_OUTPUT)
+        .value("MAX_POINTER_OUTPUT", HeuristicType::MAX_POINTER_OUTPUT)
+        .value("MIN_POINTER_OUTPUT", HeuristicType::MIN_POINTER_OUTPUT)
 
         .value("MULTI_MAX_MAX_OUTPUT_DIFF", HeuristicType::MULTI_MAX_MAX_OUTPUT_DIFF)
         .value("MULTI_MAX_MIN_OUTPUT_DIFF", HeuristicType::MULTI_MAX_MIN_OUTPUT_DIFF)

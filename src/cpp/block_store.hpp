@@ -107,10 +107,10 @@ public:
         size_t size = end - begin;
         Block& block = get_block_with_remaining_capacity(size, rem_memory_capacity);
 
-        // push a copy of the workspace
+        // append a copy of the workspace; capacity suffices, so no
+        // reallocation invalidates earlier Refs
         size_t start_index = block.size();
-        for (; begin != end; ++begin)
-            block.push_back(*begin);
+        block.insert(block.end(), begin, end);
 
         auto b = block.begin() + start_index;
         auto e = b + size;

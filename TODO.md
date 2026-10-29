@@ -56,134 +56,56 @@
 
 ## Performance
 
-- [x] `update_scores` (heuristics.hpp:156-192 `OutputHeuristic`,
-  heuristics.hpp:371-446 `MultiOutputHeuristic`) recomputes best/worst-leaf
-  bounds for *all* T trees from scratch on every new search state, called
-  once per leaf from `construct_and_push_state_` (fp_search.cpp:300) -- so a
-  single `expand_()` call costs O(T*L) per new state and up to O(T*L^2) per
-  `step_()`, none of it incremental over the parent state's already-computed
-  per-tree bounds. This is the dominant cost of `Search::step_()`, the
-  hottest function in the tool.
+- [x] `update_scores` of `OutputHeuristic` recomputes the best/worst
+  reachable leaf of *all* T trees from scratch for every new search state
+  (O(T*L) per state), which dominates `Search::step_()`.
 
-  Design (settled after discussion, see below for the rejected alternative):
-  for each tree, cache the id of its "frontier" node -- the deepest node
-  such that every point still consistent with the box is guaranteed to pass
-  through it, i.e. the first split (walking down from root, following
-  box-forced branches) whose own interval still straddles its threshold.
-  If the frontier is a leaf, the tree is fully resolved (contributes to
-  `gscore`, never needs revisiting again -- box refinement is monotonic, so
-  a resolved tree stays resolved). If internal, the tree is still open and
-  contributes its cached best/worst-reachable bound to `hscore`.
+  Fixed by `PointerOutputHeuristic` (`MAX_POINTER_OUTPUT`/
+  `MIN_POINTER_OUTPUT`, heuristics.hpp). Per tree, the leaves are sorted
+  best-first; a state stores per tree only a pointer k into that order (all
+  leaves before k unreachable, leaf k reachable), so the bound is the value
+  of leaf k. Boxes only shrink along a search path, so k only moves forward:
+  a child starts from its parent's k and skips leaves whose box (precomputed
+  Fp rank intervals) no longer overlaps the child's box. The trees that can
+  lose leaves are found with per-feature node lists sorted by Fp rank: a
+  refinement of lo_f/hi_f crosses a contiguous rank range. A tree is
+  resolved iff the state's box is contained in leaf k's box. The bounds are
+  exact (the same as `BasicOutputHeuristic`'s); gscore is summed in
+  resolution order, so it can differ from Basic's in the last bits.
 
-  On each new state, for every non-merged tree: check whether the
-  refinement (which only touches the small, ancestor-path-sized set of
-  features refined by this specific leaf merge) touched the *specific*
-  feature tested at that tree's cached frontier, and if so whether it
-  actually crossed the frontier's threshold. Both checks are O(1) (integer
-  comparisons in FpT rank space, no tree walk). Only if the threshold was
-  actually crossed do you walk from the old frontier into the newly-forced
-  child (using `LeafIter` started at the frontier, not the root -- shaves
-  the root-to-frontier depth off the walk, a real but secondary win)
-  until hitting a leaf or the next frontier.
+  Pointers are 8 bit when all trees have at most 255 leaves, otherwise
+  16 bit (`Config::get_search`); the maximum value marks a resolved tree.
+  Per-state memory: T bytes (8 bit). Its arena has its own budget of up to
+  `config.max_memory`, independent of the box arena.
 
-  This is deliberately *not* triggered by "did any feature this tree uses
-  change" (see rejected alternative below) -- it's tied to the one specific
-  (feature, threshold) pair that is *currently* the live decision for that
-  particular tree, so it stays sparse even when a few important features
-  are used by most trees in the ensemble (different trees' frontiers sit on
-  different thresholds for the same feature at any given time).
+  Measured (500 trees, 2 GB max_memory, 10 s timeout): 0.8-1.0 us/step vs
+  22-32 us/step for `MAX_OUTPUT`, 10-31x faster to the optimum, same step
+  counts as `MAX_OUTPUT` on all finished runs. On instances that are not
+  solved, the search now stops on OUT_OF_MEMORY (~4.3M states) instead of
+  on time (~0.3-0.45M states).
 
-  Known soundness-preserving gap: a refinement on a feature used *below*
-  the current frontier (not at it) can leave the cached bound stale-loose
-  without being detected by this check. This cannot cause an incorrect
-  result -- box refinement is monotonic, so a stale bound computed from a
-  strictly larger box remains a valid over-approximation -- it just means
-  slightly less pruning until that tree's own frontier eventually moves and
-  forces a real recompute. If exact (non-stale) triggering is wanted later,
-  precompute once per tree (at load time, not per state) a
-  "features used in this node's subtree" annotation per node and check
-  intersection with the refined feature set instead of just the frontier's
-  own feature -- still O(1) per check, no per-state cost.
-
-  Rejected alternative: a `feature_id -> [trees using it]` (or
-  `(feature_id, threshold_rank) -> [trees]`) inverted index. Rejected
-  because dirtiness would be triggered by *global* feature usage rather
-  than the *current, local* decision point per tree -- for ensembles where
-  a handful of important features are used by most trees (common in
-  practice), the dirty set degenerates to ~T on most refinements, buying
-  nothing over the naive full rescan while adding a real index-maintenance
-  cost. The frontier design avoids this because it never needs a global
-  index at all.
-
-  Implement as a new, separate heuristic (e.g. `IncrementalOutputHeuristic`)
-  with its own `State` type, rather than modifying `OutputHeuristic` in
-  place -- see the dedicated subsection below for why and how this fits the
-  existing `SearchImpl<Heuristic>`/`visit_heuristic` architecture.
-- [ ] (Lower priority, secondary to the above) Box construction per new leaf
-  copies the whole parent box and refines it via a linear
-  `find_if`+`vector::insert` per ancestor split (fp_search.cpp:282-303,
-  box.hpp:70-95) -- O(depth*B) per new state. Worth revisiting only after
-  the O(T*L) rescan above is fixed, since it's dwarfed by that cost today.
-- [ ] (Lowest priority) `pop_from_focal_` (fp_search.cpp:332-389) rebuilds
-  the bounded focal-list heap from scratch every `step_()`
-  (`focal_.clear()` + rebuild via push_heap/pop_heap, up to
-  O(max_focal_size log max_focal_size) per step) with no work amortized
-  across steps. Bounded and ensemble-size-independent, so it only matters
-  once the O(T*L) rescan is no longer dominant.
-
-### `IncrementalOutputHeuristic` (frontier-caching heuristic, implementation shape)
-
-Implemented: `MAX_INCREMENTAL_OUTPUT`/`MIN_INCREMENTAL_OUTPUT` (heuristics.hpp,
-`IncrementalOutputHeuristic` + `IncrementalOutputState` + `find_frontier`),
-wired into `visit_heuristic`/`Config`/bindings exactly as planned.
-`SearchImpl`/the search engine required zero changes beyond widening
-`update_scores`'s call signature (see below) -- confirms the duck-typed
-`Heuristic::State` interface (`.box`, `.next_tree`, `.open_score()`,
-`.focal_score()`, `.is_valid_state()`) was already sufficient.
-`update_scores` also needed a `const State& parent, NodeId leaf_id` variant
-(for the incremental path to know what changed) alongside the original
-3-arg from-scratch version (still used for the root state); the existing
-`OutputHeuristic`/`MultiOutputHeuristic` got a trivial one-line forwarding
-overload each, behavior-neutral (confirmed by the full existing test suite
-passing unmodified).
-
-Verified correct: `test_incremental_simple`/`test_incremental_consistency`
-(test_search.cpp) run `MAX_OUTPUT`/`MIN_OUTPUT` and their `_INCREMENTAL_`
-counterparts to completion and assert identical solution sets -- matched
-exactly (count, order, values) on both synthetic trees and real models
-(1515 and 7130 solutions respectively on `xgb-img-multiclass.json`/
-`rf-img-multiclass.json`, singleclass).
-
-Verified worthwhile: benchmarked `MAX_OUTPUT` vs `MAX_INCREMENTAL_OUTPUT` on
-sklearn RandomForests of increasing size (same steps budget, wall-clock
-compared) -- speedup grows with ensemble size as expected from the O(T) vs
-O(T*L) analysis: **2.5x at 50 trees, 3.2x at 200, 3.9x at 500, 6.2x at 1000**
-trees (depth 6-8). On the small 20-25 tree test fixtures the constant
-overhead of the extra arena/bookkeeping roughly cancels the savings --
-expected, since those ensembles are too small for the O(T*L) rescan to
-dominate in the first place.
-
-- [x] New heuristic type, own `State` struct.
-- [x] Arena-backed per-tree cache, owned by the heuristic
-  (`IncrementalOutputHeuristic::cache_store_`), not `Search`. Memory
-  accounting is a deliberate v1 simplification: its own independent budget
-  (up to `config.max_memory`, not a shared total with the box arena) --
-  unifying this into one true combined cap is still an open follow-up.
-- [x] `next_tree` selection: O(T) scan over cached bound scalars.
-- [x] Slotted into `visit_heuristic`/`Config`/bindings.
-- [x] Scoped to plain max/min output only, as planned --
-  `CountingOutputHeuristic`/`MultiOutputHeuristic` incremental variants
-  remain unimplemented (see below).
-- [x] Validated empirically -- see above.
-- [ ] Longer-term: given the benchmark results (real, growing win with
-  ensemble size, zero solution-set drift observed), decide whether to
-  retire/deprecate the recompute-from-scratch `Basic`/`Counting` heuristics
-  in favor of incremental variants, or keep both. Also still open:
-  `CountingOutputHeuristic`/`MultiOutputHeuristic` incremental variants
-  (`MultiOutputHeuristic`'s bound is a per-class vector, needs separate
-  design attention), the exact-trigger subtree-feature-set enhancement
-  (frontier-only triggering is sound but not tight -- see soundness note
-  above in the main item), and unifying the two arenas' memory budgets.
+  Rejected alternatives: per-tree "frontier" caching (bounds become loose
+  when a refinement cuts below the frontier), per-state bitmasks of
+  reachable leaves (exact, but T*ceil(L/64) words per state, too much memory
+  for deep trees), and storing only the pointers that changed relative to
+  the parent state (more bookkeeping, worse worst case).
+- [ ] Open for `PointerOutputHeuristic`: `CountingOutputHeuristic`/
+  `MultiOutputHeuristic` variants (the multi-output bound is a per-class
+  vector, needs a per-class leaf order), unifying the two arenas' memory
+  budgets, and enumerating the children of a state from the pointer
+  structure instead of with `LeafIter`.
+- [x] `push_solution_` kept the solution list sorted by insertion sort, which
+  is quadratic: focal search finds solutions in roughly improving order.
+  Now sorted lazily (sorted prefix + merge on access).
+- [ ] (Lower priority) Box construction per new leaf copies the whole parent
+  box and refines it via a linear `find_if`+`vector::insert` per ancestor
+  split (fp_search.cpp, box.hpp) -- O(depth*B) per new state. With the
+  O(T*L) rescan fixed, measure whether this now matters.
+- [ ] (Lowest priority) `pop_from_focal_` (fp_search.cpp) rebuilds the
+  bounded focal-list heap from scratch every `step_()` (`focal_.clear()` +
+  rebuild via push_heap/pop_heap, up to O(max_focal_size log max_focal_size)
+  per step) with no work amortized across steps. Bounded and
+  ensemble-size-independent; measure now that the O(T*L) rescan is fixed.
 
 ## Multi-ensemble search (exploratory, CASE1: feature engineering)
 

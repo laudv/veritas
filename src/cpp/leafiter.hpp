@@ -34,18 +34,10 @@ public:
     LeafIter() : flatbox{}, stack_{}, tree_{nullptr} {}
 
     void setup_tree(const TreeT& t) {
-        setup_tree_from(t, t.root());
-    }
-
-    /** Like setup_tree, but start the DFS at an arbitrary node instead of
-     * the tree's root -- e.g. to enumerate leaves reachable under a
-     * previously-cached frontier node without re-walking the resolved
-     * prefix above it. */
-    void setup_tree_from(const TreeT& t, NodeId start) {
         tree_ = &t;
         if (!stack_.empty())
             throw std::runtime_error("iter stack not empty");
-        stack_.push_back(start);
+        stack_.push_back(t.root());
     }
 
     void setup_flatbox(BoxRefT box, const FlatBoxT& prune_box) {

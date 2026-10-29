@@ -24,6 +24,8 @@
 
 #include <algorithm>
 #include <cmath> // isinf
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -126,7 +128,7 @@ struct OutputStateOpenIsWorse {
     /**
      * Generic over any state type with an open_score() -- not just
      * OutputState -- so this comparator can be reused as-is by other
-     * heuristics' State types (e.g. IncrementalOutputState).
+     * heuristics' State types (e.g. PointerOutputState).
      */
     template <typename State>
     bool operator()(const State& a, const State& b) const {
@@ -203,7 +205,7 @@ struct OutputHeuristic {
      * Trivial forwarding overload for the wider incremental-friendly
      * interface used by construct_and_push_state_ (fp_search.cpp): this
      * heuristic recomputes from scratch regardless of parent/leaf_id, so
-     * it just ignores them. See IncrementalOutputHeuristic for a heuristic
+     * it just ignores them. See PointerOutputHeuristic for a heuristic
      * that actually uses them.
      */
     bool update_scores(const AddTreeFp& at, const FlatBoxFp& prune_box,
@@ -213,7 +215,7 @@ struct OutputHeuristic {
     }
 
     /** Called by SearchImpl::expand_ once before the children of `parent`
-     * are constructed. No-op here; see ExpandCachedOutputHeuristic. */
+     * are constructed. No-op here; see PointerOutputHeuristic. */
     void prepare_expand(const AddTreeFp& /*at*/, const FlatBoxFp& /*prune_box*/,
                         const State& /*parent*/) {}
 
@@ -506,58 +508,17 @@ struct MultiOutputHeuristic {
     }
 };
 
-/**
- * Walk deterministically from `node` down through single-child-forced
- * splits (as determined by `flatbox`) until reaching either a leaf (the
- * tree is fully resolved) or a split whose own interval still straddles
- * its threshold -- the "frontier": the deepest node such that every point
- * still consistent with the box is guaranteed to pass through it.
- *
- * The box is always non-empty by construction: `SearchImpl::expand_` only
- * ever enumerates leaves already confirmed reachable (via LeafIter) under
- * the parent's box, so refining along that specific leaf's ancestor path
- * can never make an interval empty. Hence "neither branch reachable" never
- * arises here.
- */
-inline NodeId find_frontier(const TreeFp& t, NodeId node, const FlatBoxFp& flatbox) {
-    while (t.is_internal(node)) {
-        const LtSplitFp& s = t.get_split(node);
-        IntervalFp d;
-        if (static_cast<size_t>(s.feat_id) < flatbox.size())
-            d = flatbox[s.feat_id];
-
-        bool can_left = d.lo < s.split_value;
-        bool can_right = d.hi > s.split_value;
-        if (can_left && can_right)
-            return node; // frontier: still ambiguous here
-
-        node = can_left ? t.left(node) : t.right(node);
-    }
-    return node; // leaf: fully resolved
-}
-
-/**
- * Per-tree cache entry for IncrementalOutputHeuristic. `frontier == -1`
- * marks a tree as already resolved (folded into gscore) -- box refinement
- * is monotonic, so a resolved tree never needs revisiting again. `bound`
- * (meaningless when frontier == -1) is the best/worst leaf value reachable
- * under `frontier`'s subtree given the current box.
- */
-struct IncrementalTreeCacheEntry {
-    NodeId frontier;
-    FloatT bound;
-};
-
-/** Same shape as OutputState, plus a cache of each tree's current
- * frontier/bound (see IncrementalTreeCacheEntry), backed by an arena owned
- * by IncrementalOutputHeuristic. */
-struct IncrementalOutputState {
+/** Same shape as OutputState, plus a per-tree pointer into the tree's
+ * best-first sorted leaves (see PointerOutputHeuristic), backed by an arena
+ * owned by the heuristic. */
+template <typename PtrT>
+struct PointerOutputState {
     FloatT gscore;
     FloatT hscore;
     FloatT fscore;
     int next_tree;
     BoxRefFp box;
-    BlockStore<IncrementalTreeCacheEntry>::Ref tree_cache;
+    typename BlockStore<PtrT>::Ref pointers;
 
     FloatT open_score() const { return gscore + hscore; }
     FloatT focal_score() const { return fscore; }
@@ -566,344 +527,392 @@ struct IncrementalOutputState {
     bool is_valid_state() const { return !std::isinf(hscore); }
 
     /** Default constructor produces invalid state (not yet computed). */
-    IncrementalOutputState()
+    PointerOutputState()
         : gscore{}
         , hscore{Limits<FloatT>::max}
         , fscore{}
         , next_tree{-1}
         , box{}
-        , tree_cache{}
+        , pointers{}
     {}
 };
 
 /**
- * Like BasicOutputHeuristic, but instead of recomputing every tree's
- * best/worst-reachable-leaf bound from scratch on every new state
- * (OutputHeuristic::update_scores), it caches each tree's current
- * "frontier" node (see find_frontier) and bound on the state, and on each
- * new child state only re-derives the trees whose cached frontier's own
- * (feature, threshold) was actually crossed by this specific box
- * refinement -- see the 5-arg update_scores overload below.
+ * Computes the same bounds as BasicOutputHeuristic, but stores per tree only
+ * a pointer k into the tree's leaves sorted best-first (according to
+ * OpenIsWorse): all leaves before k are unreachable, leaf k is reachable, so
+ * leaf k's value is the tree's bound. The reachable set itself is not stored.
+ *
+ * - Boxes only shrink along a search path, so k only moves forward. A child
+ *   starts from its parent's k and skips leaves whose box no longer overlaps
+ *   the child's box. Each leaf box is precomputed as at most `depth`
+ *   per-feature Fp rank intervals.
+ * - Only trees with a split on a refined feature whose threshold the
+ *   refinement crossed can lose leaves. The internal nodes are grouped per
+ *   feature and sorted by Fp rank r; Fp ranks are dense, so a dense offset
+ *   table maps a rank to the first node with that rank or higher. When a
+ *   child shrinks lo_f from a to b, the left branches of the nodes with r in
+ *   (a, b] become unreachable; when it shrinks hi_f from c to d, the right
+ *   branches of the nodes with r in [d, c).
+ * - A tree is resolved iff the state's box is contained in leaf k's box:
+ *   leaf boxes partition the input space. Its leaf value is then added to
+ *   gscore, and its pointer is set to RESOLVED.
+ *
+ * gscore is summed in the order in which trees are resolved, not in tree
+ * order as in BasicOutputHeuristic, so the scores can differ from Basic's in
+ * the last bits.
+ *
+ * PtrT is uint8_t or uint16_t; Config::get_search picks the smallest that
+ * fits the largest tree (see `max_num_leaves`).
  */
-template <typename OpenIsWorse, typename FocalIsWorse>
-struct IncrementalOutputHeuristic {
-    using State = IncrementalOutputState;
+template <typename OpenIsWorse, typename FocalIsWorse, typename PtrT>
+struct PointerOutputHeuristic {
+    using State = PointerOutputState<PtrT>;
     using OpenIsWorseT = OpenIsWorse;
     using FocalIsWorseT = FocalIsWorse;
-    using SelfT = IncrementalOutputHeuristic<OpenIsWorse, FocalIsWorse>;
+    using SelfT = PointerOutputHeuristic<OpenIsWorse, FocalIsWorse, PtrT>;
+
+    static_assert(std::is_unsigned_v<PtrT>);
+    static constexpr PtrT RESOLVED = std::numeric_limits<PtrT>::max();
+
+    /** Leaf indices 0..RESOLVED-1 are valid pointers. */
+    static constexpr size_t max_num_leaves = RESOLVED;
 
     OutputStateOpenIsWorse<OpenIsWorseT> open_isworse;
     FocalIsWorseT focal_isworse;
-    LeafIter<TreeFp> leafiter;
+    LeafIter<TreeFp> leafiter; // only used for its flatbox
+
+    /** One internal node in a per-feature list, sorted by rank. */
+    struct NodeEntry {
+        FpT rank;
+        uint32_t tree;
+    };
+
+    /** One feature constraint of a leaf's box. */
+    struct LeafConstraint {
+        FeatId feat_id;
+        IntervalFp ival;
+    };
+
+    struct TreeInfo {
+        uint32_t num_leaves;
+        uint32_t leaf_offset; // into values_ and constraint_begin_
+    };
+
+    std::vector<TreeInfo> trees_;
+    std::vector<FloatT> values_; // per tree, best leaf first
+    std::vector<size_t> constraint_begin_; // leaf i: [constraint_begin_[i], constraint_begin_[i+1])
+    std::vector<LeafConstraint> constraints_;
+    std::vector<NodeEntry> entries_; // grouped by feature, sorted by rank
+    std::vector<size_t> feat_begin_; // feature f: entries_[feat_begin_[f], feat_begin_[f+1])
+    std::vector<size_t> rank_offset_begin_; // feature f: rank_offsets_[rank_offset_begin_[f] + rank]
+    std::vector<size_t> rank_offsets_;
 
     size_t max_memory_;
-    BlockStore<IncrementalTreeCacheEntry> cache_store_;
+    BlockStore<PtrT> pointer_store_;
 
     // Reused scratch buffers -- avoid a heap allocation on every state.
-    std::vector<IncrementalTreeCacheEntry> buf_;
+    std::vector<PtrT> buf_;
+    FlatBoxFp parent_flatbox_; // flatbox of the state last passed to prepare_expand
+    FlatBoxFp child_flatbox_; // == parent_flatbox_ between update_scores calls
     std::vector<FeatId> refined_feats_;
+    std::vector<uint8_t> touched_;
+    std::vector<uint32_t> touched_trees_;
 
-    IncrementalOutputHeuristic(const Config& conf, size_t num_trees)
+    PointerOutputHeuristic(const Config& conf)
         : open_isworse{}
         , focal_isworse{}
         , leafiter{}
         , max_memory_{conf.max_memory}
-        , cache_store_{conf.memory_min_block_size}
-        , buf_(num_trees)
-        , refined_feats_{}
+        , pointer_store_{conf.memory_min_block_size}
     {}
 
-    static std::shared_ptr<SelfT> create(const Config& conf, const AddTree& at) {
-        return std::make_shared<SelfT>(conf, at.size());
+    static std::shared_ptr<SelfT> create(const Config& conf, const AddTree& /*at*/) {
+        return std::make_shared<SelfT>(conf);
     }
 
     /**
-     * See Search::get_remaining_unallocated_memory_() (fp_search.cpp) --
-     * same idea, but this arena has its own independent budget of up to
-     * `max_memory_` rather than sharing Search's box-arena budget. See
-     * TODO.md for why this is a deliberate v1 simplification.
+     * Remaining memory for pointer_store_. The store has its own budget of
+     * up to `max_memory_`, independent of the search's box store, so a
+     * search can use up to twice `Config::max_memory` in total.
      */
     size_t get_remaining_capacity() const {
-        size_t used = cache_store_.get_mem_size();
+        size_t used = pointer_store_.get_mem_size();
         return used < max_memory_ ? max_memory_ - used : 0;
     }
 
-    /** Best/worst leaf value reachable under `frontier`'s subtree, given
-     * the box currently set up in `leafiter` (via setup_flatbox). */
-    FloatT compute_bound(const TreeFp& t, NodeId frontier) {
-        using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
-        FloatT best = OrdLim::worst(open_isworse);
-        leafiter.setup_tree_from(t, frontier);
-        for (NodeId leaf_id = leafiter.next(); leaf_id != -1;
-             leaf_id = leafiter.next())
-            best = std::max(t.leaf_value(leaf_id, 0), best, open_isworse);
-        return best;
-    }
+    size_t num_features() const { return feat_begin_.size() - 1; }
 
-    /** From-scratch computation, used only for the root state (no parent
-     * to derive from). */
-    bool update_scores(const AddTreeFp& at, const FlatBoxFp& prune_box,
-                       State& state) {
-        using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
+    /**
+     * Build the tables of the class doc. Called by the root update_scores,
+     * the only place where the Fp-transformed AddTree is available.
+     */
+    void build_tables(const AddTreeFp& at) {
+        trees_.clear();
+        values_.clear();
+        constraint_begin_.assign(1, 0);
+        constraints_.clear();
 
-        state.gscore = at.base_score(0);
-        state.hscore = 0.0;
-        state.fscore = 0;
-        state.next_tree = -1;
+        struct RawEntry { FeatId feat_id; NodeEntry e; };
+        std::vector<RawEntry> raw;
+        std::vector<size_t> order;
 
-        buf_.resize(at.size());
-        leafiter.setup_flatbox(state.box, prune_box);
-
-        FloatT best_of_best = OrdLim::worst(open_isworse);
-        for (size_t i = 0; i < at.size(); ++i) {
-            const TreeFp& t = at[i];
-            NodeId frontier = find_frontier(t, t.root(), leafiter.flatbox);
-            if (t.is_leaf(frontier)) {
-                state.gscore += t.leaf_value(frontier, 0);
-                state.fscore += 1;
-                buf_[i] = {-1, 0.0};
-            } else {
-                FloatT bound = compute_bound(t, frontier);
-                state.hscore += bound;
-                buf_[i] = {frontier, bound};
-                if (open_isworse(best_of_best, bound)) {
-                    best_of_best = bound;
-                    state.next_tree = static_cast<int>(i);
+        for (const TreeFp& t : at) {
+            std::vector<NodeId> leaves;
+            std::vector<NodeId> stack{t.root()};
+            while (!stack.empty()) {
+                NodeId n = stack.back();
+                stack.pop_back();
+                if (t.is_leaf(n)) {
+                    leaves.push_back(n);
+                } else {
+                    const LtSplitFp& s = t.get_split(n);
+                    raw.push_back({s.feat_id, {s.split_value,
+                                   static_cast<uint32_t>(trees_.size())}});
+                    stack.push_back(t.right(n));
+                    stack.push_back(t.left(n));
                 }
+            }
+            if (leaves.size() > max_num_leaves)
+                throw std::runtime_error("PointerOutputHeuristic: too many leaves");
+
+            order.resize(leaves.size());
+            for (size_t i = 0; i < order.size(); ++i)
+                order[i] = i;
+            std::stable_sort(order.begin(), order.end(), [&](size_t i, size_t j) {
+                return open_isworse(t.leaf_value(leaves[j], 0),
+                                    t.leaf_value(leaves[i], 0));
+            });
+
+            trees_.push_back({static_cast<uint32_t>(leaves.size()),
+                              static_cast<uint32_t>(values_.size())});
+            for (size_t i : order) {
+                NodeId leaf = leaves[i];
+                values_.push_back(t.leaf_value(leaf, 0));
+
+                // The leaf's box, one interval per feature on its root path
+                size_t begin = constraints_.size();
+                for (NodeId n = leaf; !t.is_root(n);) {
+                    bool is_left = t.is_left_child(n);
+                    n = t.parent(n);
+                    const LtSplitFp& s = t.get_split(n);
+                    auto ivals = s.get_intervals();
+                    IntervalFp ival = is_left ? std::get<0>(ivals) : std::get<1>(ivals);
+                    auto it = std::find_if(
+                        constraints_.begin() + static_cast<std::ptrdiff_t>(begin),
+                        constraints_.end(),
+                        [&s](const LeafConstraint& c) { return c.feat_id == s.feat_id; });
+                    if (it == constraints_.end())
+                        constraints_.push_back({s.feat_id, ival});
+                    else
+                        it->ival = it->ival.intersect(ival);
+                }
+                constraint_begin_.push_back(constraints_.size());
             }
         }
 
-        state.tree_cache = cache_store_.store(buf_, get_remaining_capacity());
+        std::stable_sort(raw.begin(), raw.end(), [](const RawEntry& a, const RawEntry& b) {
+            return a.feat_id < b.feat_id
+                || (a.feat_id == b.feat_id && a.e.rank < b.e.rank);
+        });
+
+        FeatId nfeat = raw.empty() ? 0 : raw.back().feat_id + 1;
+        entries_.clear();
+        feat_begin_.assign(1, 0);
+        rank_offset_begin_.clear();
+        rank_offsets_.clear();
+        size_t i = 0;
+        for (FeatId f = 0; f < nfeat; ++f) {
+            size_t begin = entries_.size();
+            for (; i < raw.size() && raw[i].feat_id == f; ++i)
+                entries_.push_back(raw[i].e);
+            size_t end = entries_.size();
+            feat_begin_.push_back(end);
+
+            // rank_offsets_ for ranks 0..max_rank+1, the last is `end`
+            size_t max_rank = begin == end ? 0 : entries_[end-1].rank;
+            rank_offset_begin_.push_back(rank_offsets_.size());
+            size_t k = begin;
+            for (size_t r = 0; r <= max_rank + 1; ++r) {
+                while (k < end && entries_[k].rank < r)
+                    ++k;
+                rank_offsets_.push_back(k);
+            }
+        }
+
+        buf_.resize(trees_.size());
+        touched_.assign(trees_.size(), 0);
+    }
+
+    /** Index of first entry of feature f with rank >= r. */
+    size_t rank_offset(FeatId f, size_t r) const {
+        size_t b = rank_offset_begin_[f];
+        size_t n = (f+1 < static_cast<FeatId>(rank_offset_begin_.size())
+                ? rank_offset_begin_[f+1] : rank_offsets_.size()) - b;
+        return rank_offsets_[b + std::min(r, n - 1)];
+    }
+
+    void touch(size_t begin, size_t end) {
+        for (size_t k = begin; k < end; ++k) {
+            uint32_t tree = entries_[k].tree;
+            if (!touched_[tree]) {
+                touched_[tree] = 1;
+                touched_trees_.push_back(tree);
+            }
+        }
+    }
+
+    /** Mark the trees with a split threshold crossed by the box shrinking
+     * from `from` to `to` on feature f. */
+    void touch_refinement(FeatId f, IntervalFp from, IntervalFp to) {
+        if (f >= static_cast<FeatId>(num_features()))
+            return; // no tree splits on f
+        size_t from_lo = from.lo, to_lo = to.lo, from_hi = from.hi, to_hi = to.hi;
+        if (to_lo > from_lo) // left unreachable for r in (from_lo, to_lo]
+            touch(rank_offset(f, from_lo + 1), rank_offset(f, to_lo + 1));
+        if (to_hi < from_hi) // right unreachable for r in [to_hi, from_hi)
+            touch(rank_offset(f, to_hi), rank_offset(f, from_hi));
+    }
+
+    IntervalFp box_interval(const FlatBoxFp& flatbox, FeatId f) const {
+        return static_cast<size_t>(f) < flatbox.size() ? flatbox[f] : IntervalFp();
+    }
+
+    bool leaf_overlaps(size_t leaf, const FlatBoxFp& flatbox) const {
+        for (size_t c = constraint_begin_[leaf]; c < constraint_begin_[leaf+1]; ++c) {
+            const LeafConstraint& lc = constraints_[c];
+            if (!box_interval(flatbox, lc.feat_id).overlaps(lc.ival))
+                return false;
+        }
+        return true;
+    }
+
+    bool leaf_contains(size_t leaf, const FlatBoxFp& flatbox) const {
+        for (size_t c = constraint_begin_[leaf]; c < constraint_begin_[leaf+1]; ++c) {
+            const LeafConstraint& lc = constraints_[c];
+            IntervalFp d = box_interval(flatbox, lc.feat_id);
+            if (d.lo < lc.ival.lo || d.hi > lc.ival.hi)
+                return false;
+        }
         return true;
     }
 
     /**
-     * Incremental computation for a child state. `leaf_id` is the leaf
-     * just merged into `parent.next_tree` -- the same leaf
-     * SearchImpl::construct_and_push_state_ used to build `state.box`
-     * (already set by the time this is called).
+     * Move unresolved tree i's pointer in buf_ to its best leaf overlapping
+     * `flatbox`. If that leaf contains `flatbox`, the tree is resolved: add
+     * the leaf's value to state.gscore. False if no leaf overlaps.
      */
-    bool update_scores(const AddTreeFp& at, const FlatBoxFp& prune_box,
-                       const State& parent, NodeId leaf_id, State& state) {
+    bool advance(size_t i, const FlatBoxFp& flatbox, State& state) {
+        const TreeInfo& info = trees_[i];
+        size_t k = buf_[i];
+        for (; k < info.num_leaves; ++k)
+            if (leaf_overlaps(info.leaf_offset + k, flatbox))
+                break;
+        if (k == info.num_leaves) // empty box, should not happen
+            return false;
+        if (leaf_contains(info.leaf_offset + k, flatbox)) {
+            state.gscore += values_[info.leaf_offset + k];
+            state.fscore += 1; // deeper solution first
+            buf_[i] = RESOLVED;
+        } else {
+            buf_[i] = static_cast<PtrT>(k);
+        }
+        return true;
+    }
+
+    /**
+     * Fill hscore and next_tree of `state` from buf_, and store buf_ on the
+     * state. gscore and fscore are already up to date.
+     */
+    bool finalize_state(State& state) {
         using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
-
-        size_t num_trees = at.size();
-        buf_.assign(parent.tree_cache.begin, parent.tree_cache.end);
-        leafiter.setup_flatbox(state.box, prune_box);
-
-        state.gscore = parent.gscore;
-        state.hscore = parent.hscore;
-        state.fscore = parent.fscore;
-
-        // 1. Resolve the merged tree -- leaf_id is already known, no walk
-        // needed.
-        int merged = parent.next_tree;
-        const TreeFp& merged_tree = at[merged];
-        state.hscore -= buf_[static_cast<size_t>(merged)].bound;
-        state.gscore += merged_tree.leaf_value(leaf_id, 0);
-        state.fscore += 1;
-        buf_[static_cast<size_t>(merged)] = {-1, 0.0};
-
-        // 2. The refined feature set: leaf_id's ancestor-path features in
-        // the merged tree -- the same path construct_and_push_state_
-        // already refined the box along.
-        refined_feats_.clear();
-        for (NodeId n = leaf_id; !merged_tree.is_root(n);) {
-            n = merged_tree.parent(n);
-            refined_feats_.push_back(merged_tree.get_split(n).feat_id);
-        }
-
-        // 3. Dirty-check every other unresolved tree: O(1) unless its
-        // cached frontier's own feature was just refined AND the
-        // refinement actually crossed its threshold.
-        for (size_t i = 0; i < num_trees; ++i) {
-            if (static_cast<int>(i) == merged || buf_[i].frontier == -1)
-                continue;
-
-            const TreeFp& t = at[i];
-            const LtSplitFp& fs = t.get_split(buf_[i].frontier);
-
-            bool touched = std::find(refined_feats_.begin(), refined_feats_.end(),
-                                     fs.feat_id) != refined_feats_.end();
-            if (!touched)
-                continue;
-
-            IntervalFp d;
-            if (static_cast<size_t>(fs.feat_id) < leafiter.flatbox.size())
-                d = leafiter.flatbox[fs.feat_id];
-
-            bool can_left = d.lo < fs.split_value;
-            bool can_right = d.hi > fs.split_value;
-            if (can_left && can_right)
-                continue; // still the same frontier, bound unchanged
-
-            // Threshold crossed: walk into the now-forced child and find
-            // the new frontier.
-            state.hscore -= buf_[i].bound;
-            NodeId forced_child = can_left ? t.left(buf_[i].frontier)
-                                           : t.right(buf_[i].frontier);
-            NodeId new_frontier = find_frontier(t, forced_child, leafiter.flatbox);
-
-            if (t.is_leaf(new_frontier)) {
-                state.gscore += t.leaf_value(new_frontier, 0);
-                state.fscore += 1;
-                buf_[i] = {-1, 0.0};
-            } else {
-                FloatT bound = compute_bound(t, new_frontier);
-                state.hscore += bound;
-                buf_[i] = {new_frontier, bound};
-            }
-        }
-
-        // 4. Pick next_tree: O(T) scan over cached bounds, no tree walks.
         FloatT best_of_best = OrdLim::worst(open_isworse);
+
+        state.hscore = 0.0;
         state.next_tree = -1;
-        for (size_t i = 0; i < num_trees; ++i) {
-            if (buf_[i].frontier == -1)
+        for (size_t i = 0; i < trees_.size(); ++i) {
+            PtrT p = buf_[i];
+            if (p == RESOLVED)
                 continue;
-            if (open_isworse(best_of_best, buf_[i].bound)) {
-                best_of_best = buf_[i].bound;
+            FloatT best = values_[trees_[i].leaf_offset + p];
+            state.hscore += best;
+            if (open_isworse(best_of_best, best)) {
+                best_of_best = best;
                 state.next_tree = static_cast<int>(i);
             }
         }
 
-        state.tree_cache = cache_store_.store(buf_, get_remaining_capacity());
+        state.pointers = pointer_store_.store(buf_, get_remaining_capacity());
         return true;
     }
 
-    /** See OutputHeuristic::prepare_expand. */
-    void prepare_expand(const AddTreeFp& /*at*/, const FlatBoxFp& /*prune_box*/,
-                        const State& /*parent*/) {}
-
-    void notify_new_solution(const AddTreeFp& /*at*/,
-                             const FlatBoxFp& /*prune_box*/,
-                             const State& /*state*/) {
-        // nothing to do here
-    }
-};
-
-/**
- * Like IncrementalOutputHeuristic, but the per-tree frontier/bound cache is
- * not stored on the states. prepare_expand computes it from scratch once per
- * expansion, under the expanded state's box, and the 5-arg update_scores
- * derives each child's scores from it. States stay plain OutputStates, so
- * there is no per-state memory cost, and a child's bound can only miss the
- * refinements made by its own leaf merge (never older ones).
- *
- * The root state uses OutputHeuristic's from-scratch update_scores, exactly
- * like BasicOutputHeuristic.
- */
-template <typename OpenIsWorse, typename FocalIsWorse>
-struct ExpandCachedOutputHeuristic
-    : public OutputHeuristic<OpenIsWorse, FocalIsWorse,
-                             ExpandCachedOutputHeuristic<OpenIsWorse, FocalIsWorse>> {
-
-    using OpenIsWorseT = OpenIsWorse;
-    using FocalIsWorseT = FocalIsWorse;
-    using SelfT = ExpandCachedOutputHeuristic<OpenIsWorse, FocalIsWorse>;
-    using BaseT = OutputHeuristic<OpenIsWorse, FocalIsWorse, SelfT>;
-    using State = typename BaseT::State;
-
-    // Frontier/bound per tree under the box of the state last passed to
-    // prepare_expand. Only valid for that state's children.
-    std::vector<IncrementalTreeCacheEntry> cache_;
-
-    ExpandCachedOutputHeuristic() : BaseT() {}
-
-    // From-scratch overload, used for the root state.
-    using BaseT::update_scores;
-
-    void initialize_state(const AddTreeFp& at, OutputState& state) {
+    /** From-scratch computation, used only for the root state. */
+    bool update_scores(const AddTreeFp& at, const FlatBoxFp& prune_box,
+                       State& state) {
+        build_tables(at);
+        leafiter.setup_flatbox(state.box, prune_box);
+        std::fill(buf_.begin(), buf_.end(), PtrT{0});
         state.gscore = at.base_score(0);
-        state.hscore = 0.0;
-        state.next_tree = -1;
-    }
-
-    void update_gscore(const AddTreeFp& at, OutputState& state,
-                       size_t tree_index, NodeId leaf_id) {
-        state.gscore += at[tree_index].leaf_value(leaf_id, 0);
-        state.fscore += 1; // deeper solution first
-    };
-
-    /** Best/worst leaf value reachable under `frontier`'s subtree, given
-     * the box currently set up in `leafiter` (via setup_flatbox). */
-    FloatT compute_bound(const TreeFp& t, NodeId frontier) {
-        using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
-        FloatT best = OrdLim::worst(this->open_isworse);
-        this->leafiter.setup_tree_from(t, frontier);
-        for (NodeId leaf_id = this->leafiter.next(); leaf_id != -1;
-             leaf_id = this->leafiter.next())
-            best = std::max(t.leaf_value(leaf_id, 0), best, this->open_isworse);
-        return best;
-    }
-
-    void prepare_expand(const AddTreeFp& at, const FlatBoxFp& prune_box,
-                        const State& parent) {
-        cache_.resize(at.size());
-        this->leafiter.setup_flatbox(parent.box, prune_box);
-        for (size_t i = 0; i < at.size(); ++i) {
-            const TreeFp& t = at[i];
-            NodeId frontier = find_frontier(t, t.root(), this->leafiter.flatbox);
-            if (t.is_leaf(frontier))
-                cache_[i] = {-1, 0.0};
-            else
-                cache_[i] = {frontier, compute_bound(t, frontier)};
+        state.fscore = 0;
+        for (size_t i = 0; i < trees_.size(); ++i) {
+            if (!advance(i, leafiter.flatbox, state)) {
+                state.hscore = Limits<FloatT>::max;
+                return false;
+            }
         }
+        return finalize_state(state);
+    }
+
+    void prepare_expand(const AddTreeFp& /*at*/, const FlatBoxFp& prune_box,
+                        const State& parent) {
+        leafiter.setup_flatbox(parent.box, prune_box);
+        parent_flatbox_ = leafiter.flatbox;
+        if (parent_flatbox_.size() < num_features())
+            parent_flatbox_.resize(num_features(), IntervalFp());
+        child_flatbox_ = parent_flatbox_;
     }
 
     /**
      * Child of the state last passed to prepare_expand. `leaf_id` is the
-     * leaf merged into `parent.next_tree`. hscore is summed from the
-     * per-tree bounds rather than updated from parent.hscore.
+     * leaf merged into `parent.next_tree`; only the features on its root
+     * path are refined.
      */
-    bool update_scores(const AddTreeFp& at, const FlatBoxFp& prune_box,
+    bool update_scores(const AddTreeFp& at, const FlatBoxFp& /*prune_box*/,
                        const State& parent, NodeId leaf_id, State& state) {
-        using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
+        std::copy(parent.pointers.begin, parent.pointers.end, buf_.begin());
+        state.gscore = parent.gscore;
+        state.fscore = parent.fscore;
 
-        this->leafiter.setup_flatbox(state.box, prune_box);
-
-        int merged = parent.next_tree;
-        state.gscore = parent.gscore + at[merged].leaf_value(leaf_id, 0);
-        state.fscore = parent.fscore + 1;
-        state.hscore = 0.0;
-        state.next_tree = -1;
-
-        FloatT best_of_best = OrdLim::worst(this->open_isworse);
-        for (size_t i = 0; i < at.size(); ++i) {
-            IncrementalTreeCacheEntry e = cache_[i];
-            if (static_cast<int>(i) == merged || e.frontier == -1)
-                continue;
-
-            // Only the frontier's own split can change which node is the
-            // frontier; a refinement below it leaves the bound loose.
-            const TreeFp& t = at[i];
-            const LtSplitFp& s = t.get_split(e.frontier);
-            IntervalFp d;
-            if (static_cast<size_t>(s.feat_id) < this->leafiter.flatbox.size())
-                d = this->leafiter.flatbox[s.feat_id];
-
-            bool can_left = d.lo < s.split_value;
-            bool can_right = d.hi > s.split_value;
-            if (!(can_left && can_right)) {
-                NodeId forced_child = can_left ? t.left(e.frontier)
-                                               : t.right(e.frontier);
-                NodeId frontier = find_frontier(t, forced_child,
-                                                this->leafiter.flatbox);
-                if (t.is_leaf(frontier)) {
-                    state.gscore += t.leaf_value(frontier, 0);
-                    state.fscore += 1;
-                    continue;
-                }
-                e = {frontier, compute_bound(t, frontier)};
-            }
-
-            state.hscore += e.bound;
-            if (this->open_isworse(best_of_best, e.bound)) {
-                best_of_best = e.bound;
-                state.next_tree = static_cast<int>(i);
-            }
+        const TreeFp& t = at[parent.next_tree];
+        refined_feats_.clear();
+        for (NodeId n = leaf_id; !t.is_root(n);) {
+            bool is_left = t.is_left_child(n);
+            n = t.parent(n);
+            const LtSplitFp& s = t.get_split(n);
+            auto ivals = s.get_intervals();
+            IntervalFp& d = child_flatbox_[s.feat_id];
+            d = d.intersect(is_left ? std::get<0>(ivals) : std::get<1>(ivals));
+            refined_feats_.push_back(s.feat_id);
         }
-        return true;
+        // Repeated features touch the same trees twice, which is harmless.
+        for (FeatId f : refined_feats_)
+            touch_refinement(f, parent_flatbox_[f], child_flatbox_[f]);
+
+        bool success = true;
+        for (uint32_t tree : touched_trees_) {
+            touched_[tree] = 0;
+            if (success && buf_[tree] != RESOLVED)
+                success = advance(tree, child_flatbox_, state);
+        }
+        touched_trees_.clear();
+        for (FeatId f : refined_feats_)
+            child_flatbox_[f] = parent_flatbox_[f];
+
+        if (!success) {
+            state.hscore = Limits<FloatT>::max;
+            return false;
+        }
+        return finalize_state(state);
     }
 
     void notify_new_solution(const AddTreeFp& /*at*/,
@@ -913,10 +922,11 @@ struct ExpandCachedOutputHeuristic
     }
 };
 
-using MaxIncrementalOutputHeuristic = IncrementalOutputHeuristic<LessIsWorse, LessIsWorse>;
-using MinIncrementalOutputHeuristic = IncrementalOutputHeuristic<GreaterIsWorse, LessIsWorse>;
-using MaxExpandCachedOutputHeuristic = ExpandCachedOutputHeuristic<LessIsWorse, LessIsWorse>;
-using MinExpandCachedOutputHeuristic = ExpandCachedOutputHeuristic<GreaterIsWorse, LessIsWorse>;
+template <typename PtrT>
+using MaxPointerOutputHeuristic = PointerOutputHeuristic<LessIsWorse, LessIsWorse, PtrT>;
+template <typename PtrT>
+using MinPointerOutputHeuristic = PointerOutputHeuristic<GreaterIsWorse, LessIsWorse, PtrT>;
+
 
 using MaxBasicOutputHeuristic = BasicOutputHeuristic<LessIsWorse, LessIsWorse>;
 using MinBasicOutputHeuristic = BasicOutputHeuristic<GreaterIsWorse, LessIsWorse>;

@@ -528,8 +528,22 @@ namespace {
 // and one pybind value (bindings/search.cpp).
 template <typename H> struct HeuristicTag { using type = H; };
 
+size_t max_num_leaves(const AddTree& at) {
+    size_t m = 0;
+    for (const Tree& t : at)
+        m = std::max(m, t.num_leaves());
+    return m;
+}
+
+/**
+ * Some heuristics have variants that depend on the AddTree: the
+ * PointerOutputHeuristic uses 8-bit pointers when all trees are small enough.
+ * Without an AddTree (`at == nullptr`), the widest variant is used.
+ */
 template <typename F>
-static auto visit_heuristic(HeuristicType h, F&& f) {
+static auto visit_heuristic(HeuristicType h, F&& f, const AddTree *at = nullptr) {
+    bool small_trees = at != nullptr && max_num_leaves(*at)
+        <= MaxPointerOutputHeuristic<uint8_t>::max_num_leaves;
     switch (h) {
     case HeuristicType::MAX_OUTPUT:
         return f(HeuristicTag<MaxBasicOutputHeuristic>{});
@@ -539,14 +553,14 @@ static auto visit_heuristic(HeuristicType h, F&& f) {
         return f(HeuristicTag<MaxCountingOutputHeuristic>{});
     case HeuristicType::MIN_COUNTING_OUTPUT:
         return f(HeuristicTag<MinCountingOutputHeuristic>{});
-    case HeuristicType::MAX_INCREMENTAL_OUTPUT:
-        return f(HeuristicTag<MaxIncrementalOutputHeuristic>{});
-    case HeuristicType::MIN_INCREMENTAL_OUTPUT:
-        return f(HeuristicTag<MinIncrementalOutputHeuristic>{});
-    case HeuristicType::MAX_EXPAND_CACHED_OUTPUT:
-        return f(HeuristicTag<MaxExpandCachedOutputHeuristic>{});
-    case HeuristicType::MIN_EXPAND_CACHED_OUTPUT:
-        return f(HeuristicTag<MinExpandCachedOutputHeuristic>{});
+    case HeuristicType::MAX_POINTER_OUTPUT:
+        if (small_trees)
+            return f(HeuristicTag<MaxPointerOutputHeuristic<uint8_t>>{});
+        return f(HeuristicTag<MaxPointerOutputHeuristic<uint16_t>>{});
+    case HeuristicType::MIN_POINTER_OUTPUT:
+        if (small_trees)
+            return f(HeuristicTag<MinPointerOutputHeuristic<uint8_t>>{});
+        return f(HeuristicTag<MinPointerOutputHeuristic<uint16_t>>{});
     case HeuristicType::MULTI_MAX_MAX_OUTPUT_DIFF:
         return f(HeuristicTag<MaxMaxMultiOutputHeuristic>{});
     case HeuristicType::MULTI_MAX_MIN_OUTPUT_DIFF:
@@ -577,7 +591,7 @@ Config::get_search(const AddTree& at, const FlatBox& prune_box) const {
         using H = typename decltype(tag)::type;
         auto h = H::create(*this, at);
         return std::make_shared<SearchImpl<H>>(*this, std::move(h), at, prune_box);
-    });
+    }, &at);
 }
 
 std::shared_ptr<Search>
