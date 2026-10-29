@@ -6,6 +6,7 @@
 #include "json_io.hpp"
 #include <fstream>
 #include <stdexcept>
+#include <string>
 
 using namespace veritas;
 
@@ -401,6 +402,147 @@ int test_multiclass(const char *filename) {
     return result;
 }
 
+static void run_to_completion(Search& s) {
+    StopReason r = StopReason::NONE;
+    for (; r != StopReason::NO_MORE_OPEN; r = s.steps(1000)) {}
+}
+
+/**
+ * IncrementalOutputHeuristic (frontier-caching) should find the exact same
+ * solutions as the from-scratch BasicOutputHeuristic it mirrors. Both are run
+ * with stop_when_optimal = false until the open list is empty, so every
+ * reachable leaf combination is enumerated and the sorted solution list does
+ * not depend on hscore. This checks gscore correctness and completeness only;
+ * see compare_optimum for a check that depends on hscore.
+ */
+static int compare_basic_vs_incremental(const AddTree& at, HeuristicType basic_h,
+                                        HeuristicType incremental_h,
+                                        const char *label) {
+    Config basic_cfg(basic_h);
+    basic_cfg.stop_when_optimal = false;
+    auto basic = basic_cfg.get_search(at, {});
+    run_to_completion(*basic);
+
+    Config incr_cfg(incremental_h);
+    incr_cfg.stop_when_optimal = false;
+    auto incr = incr_cfg.get_search(at, {});
+    run_to_completion(*incr);
+
+    std::cout << "  " << label << ": basic sols=" << basic->num_solutions()
+        << ", incremental sols=" << incr->num_solutions() << std::endl;
+
+    bool result = basic->num_solutions() == incr->num_solutions();
+    for (size_t i = 0; result && i < basic->num_solutions(); ++i) {
+        FloatT a = basic->get_solution(i).output;
+        FloatT b = incr->get_solution(i).output;
+        if (std::abs(a - b) >= 1e-6) {
+            std::cout << "  MISMATCH at solution " << i << ": "
+                << a << " (basic) vs " << b << " (incremental)" << std::endl;
+            result = false;
+        }
+    }
+
+    std::cout << "  " << label << " " << result << std::endl;
+    return result;
+}
+
+static void run_until_stop(Search& s) {
+    StopReason r = StopReason::NONE;
+    while (r == StopReason::NONE)
+        r = s.steps(1000);
+}
+
+/**
+ * Run both heuristics with stop_when_optimal = true and compare the optimum.
+ * is_optimal() trusts hscore, so an hscore that is too tight (inadmissible)
+ * would make the incremental search stop early on a worse solution.
+ * Step counts are printed, not asserted: the incremental heuristic's cached
+ * bounds can be looser, which also changes next_tree selection, so neither
+ * heuristic is guaranteed to need fewer steps.
+ */
+static int compare_optimum(const AddTree& at, HeuristicType basic_h,
+                           HeuristicType incremental_h, FloatT focal_eps,
+                           const char *label) {
+    Config basic_cfg(basic_h);
+    basic_cfg.focal_eps = focal_eps;
+    auto basic = basic_cfg.get_search(at, {});
+    run_until_stop(*basic);
+
+    Config incr_cfg(incremental_h);
+    incr_cfg.focal_eps = focal_eps;
+    auto incr = incr_cfg.get_search(at, {});
+    run_until_stop(*incr);
+
+    bool result = basic->is_optimal() && incr->is_optimal();
+    if (result) {
+        FloatT a = basic->get_solution(0).output;
+        FloatT b = incr->get_solution(0).output;
+        result = std::abs(a - b) < 1e-6;
+        std::cout << "  " << label << " (eps=" << focal_eps << "): optimum "
+            << a << " (basic) vs " << b << " (incremental), steps "
+            << basic->stats.num_steps << " vs " << incr->stats.num_steps
+            << std::endl;
+    }
+
+    std::cout << "  " << label << " optimum " << result << std::endl;
+    return result;
+}
+
+// Heuristics compared against MAX_OUTPUT/MIN_OUTPUT by the tests below.
+struct IncrementalVariant {
+    HeuristicType max_h;
+    HeuristicType min_h;
+    const char *name;
+};
+
+static const IncrementalVariant incremental_variants[] = {
+    {HeuristicType::MAX_INCREMENTAL_OUTPUT,
+     HeuristicType::MIN_INCREMENTAL_OUTPUT, "incremental"},
+    {HeuristicType::MAX_EXPAND_CACHED_OUTPUT,
+     HeuristicType::MIN_EXPAND_CACHED_OUTPUT, "expand-cached"},
+};
+
+static int compare_incremental_variants(const AddTree& at, const char *label) {
+    int result = 1;
+    for (const auto& v : incremental_variants) {
+        std::string lmax = std::string(label) + " max " + v.name;
+        std::string lmin = std::string(label) + " min " + v.name;
+        result = result
+            && compare_basic_vs_incremental(at, HeuristicType::MAX_OUTPUT,
+                    v.max_h, lmax.c_str())
+            && compare_basic_vs_incremental(at, HeuristicType::MIN_OUTPUT,
+                    v.min_h, lmin.c_str())
+            ;
+        for (FloatT eps : {0.8, 1.0}) {
+            result = result
+                && compare_optimum(at, HeuristicType::MAX_OUTPUT,
+                        v.max_h, eps, lmax.c_str())
+                && compare_optimum(at, HeuristicType::MIN_OUTPUT,
+                        v.min_h, eps, lmin.c_str())
+                ;
+        }
+    }
+    return result;
+}
+
+int test_incremental_simple() {
+    AddTree at = get_simple_addtree1();
+    int result = compare_incremental_variants(at, "simple");
+    std::cout << "test_incremental_simple " << result << std::endl;
+    return result;
+}
+
+int test_incremental_consistency(const char *filename) {
+    std::cout << "\n\n===========================\n\n";
+    AddTree at_mult = read_addtree(filename);
+    AddTree at = at_mult.make_singleclass(0);
+
+    int result = compare_incremental_variants(at, "real model");
+
+    std::cout << "test_incremental_consistency " << filename << " " << result << std::endl;
+    return result;
+}
+
 int test_heuristic_consistency(const char *filename) {
     std::cout << "\n\n===========================\n\n";
     AddTree at = read_addtree(filename);
@@ -450,6 +592,9 @@ int main_search() {
         && test_multiclass("rf-img-multiclass.json")
         && test_heuristic_consistency("xgb-img-multiclass.json")
         && test_heuristic_consistency("rf-img-multiclass.json")
+        && test_incremental_simple()
+        && test_incremental_consistency("xgb-img-multiclass.json")
+        && test_incremental_consistency("rf-img-multiclass.json")
         ;
     return !result;
 }

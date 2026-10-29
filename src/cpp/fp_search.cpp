@@ -272,6 +272,7 @@ private:
         //          << std::endl;
         const TreeFp& t = atfp_[state.next_tree];
         leafiter_.setup(t, state.box, prune_box_);
+        heuristic->prepare_expand(atfp_, prune_box_, state);
 
         for (NodeId leaf_id = leafiter_.next(); leaf_id != -1;
              leaf_id = leafiter_.next()) {
@@ -297,7 +298,8 @@ private:
 
         State new_state;
         new_state.box = BoxRefFp(ref.begin, ref.end);
-        bool success = heuristic->update_scores(atfp_, prune_box_, new_state);
+        bool success = heuristic->update_scores(atfp_, prune_box_, parent,
+                                                leaf_id, new_state);
 
         push_to_open_if_valid_(std::move(new_state), success);
     }
@@ -523,6 +525,14 @@ static auto visit_heuristic(HeuristicType h, F&& f) {
         return f(HeuristicTag<MaxCountingOutputHeuristic>{});
     case HeuristicType::MIN_COUNTING_OUTPUT:
         return f(HeuristicTag<MinCountingOutputHeuristic>{});
+    case HeuristicType::MAX_INCREMENTAL_OUTPUT:
+        return f(HeuristicTag<MaxIncrementalOutputHeuristic>{});
+    case HeuristicType::MIN_INCREMENTAL_OUTPUT:
+        return f(HeuristicTag<MinIncrementalOutputHeuristic>{});
+    case HeuristicType::MAX_EXPAND_CACHED_OUTPUT:
+        return f(HeuristicTag<MaxExpandCachedOutputHeuristic>{});
+    case HeuristicType::MIN_EXPAND_CACHED_OUTPUT:
+        return f(HeuristicTag<MinExpandCachedOutputHeuristic>{});
     case HeuristicType::MULTI_MAX_MAX_OUTPUT_DIFF:
         return f(HeuristicTag<MaxMaxMultiOutputHeuristic>{});
     case HeuristicType::MULTI_MAX_MIN_OUTPUT_DIFF:
