@@ -131,12 +131,33 @@
   per step; XGBoost frac 0.5: up to 25% more steps and 30% less memory per
   step. No effect when the threshold is easily met (few states ignored) or
   when the root is already pruned.
-- [ ] Partial expansion: generate only the best children, and re-queue the
-  parent with the expanded tree's pointer advanced; the pointer then
-  excludes leaves that still overlap the box. Needs the children in
-  best-first order (sort the `LeafIter` result by leaf index). Best-first
-  emission changes tie-breaking in open, so `compare_lockstep` would need
-  to tolerate ties.
+- [x] Partial expansion, `Config::partial_expansion` (pointer heuristics
+  only, off by default; `PointerOutputHeuristic::expand_partial`). Only the
+  children of the best overlapping leaves (ties included) of the expanded
+  tree T are generated, found by scanning T's sorted leaves from its
+  pointer; the parent goes back on open as a residual with T's pointer
+  advanced to the next overlapping leaf. Design points:
+  - The residual keeps `next_tree = T`. Letting it switch trees split boxes
+    that still contain T's excluded leaves: loose bounds and up to 1.9M
+    empty children per run.
+  - The residual reuses the parent's stored box and payload; T's pointer is
+    overwritten in place (`BlockStore::mutable_data`, via
+    `ChildSink::payload_data`) and its hscore updated in O(1). Storing a new
+    payload per residual made partial expansion use more memory than full
+    expansion. `test_memory_partial`: run to completion, both use exactly
+    the same store memory.
+
+  Measured (pointer, 500 trees, 2 GB): best-first search (`focal_eps = 1`,
+  XGBoost radius 0.1): 10-32% less memory, 2.4-3.8x the steps, about the
+  same time. Focal search (`focal_eps = 0.8`, RF radius 0.02): no memory
+  gain (the same states are generated, OUT_OF_MEMORY after 5.45M instead of
+  3.63M steps), and one instance needs 26x the steps to the optimum: the
+  residuals of shallow states keep loose bounds, and focal search rarely
+  picks them. Useful for best-first search only.
+- [ ] The RF instances above (radius 0.02) that run OUT_OF_MEMORY with focal
+  search (`focal_eps = 0.8`, 3.6M steps) are solved by best-first search
+  (`focal_eps = 1`) in under 120 steps. Same cause as the scale-dependent
+  focal band below: outputs around 5000 make the band about 1000 wide.
 - [ ] Some XGBoost instances (depth 6, 500 trees, radius 0.1) run at
   100-250 us/step with `MAX/MIN_POINTER_OUTPUT` (same before and after the
   above). Instrumented, two independent costs:

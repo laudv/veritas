@@ -76,6 +76,16 @@ struct Config {
     size_t max_focal_size = 1000;
 
     /**
+     * [MAX/MIN_POINTER_OUTPUT only] Partial expansion: expand a state into
+     * the children of only the best leaves of its `next_tree`, and put the
+     * state back on open for the remaining leaves (see
+     * PointerOutputHeuristic::expand_partial). Children that are never
+     * popped are never generated, at the cost of expanding a state more
+     * than once. Off by default; the other heuristics throw when it is set.
+     */
+    bool partial_expansion = false;
+
+    /**
      * Stop Search::steps(..) and Search::step_for(..) when this number of solutions
      * have been found.
      */

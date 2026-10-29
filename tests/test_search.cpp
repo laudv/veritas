@@ -5,6 +5,7 @@
 #include "interval.hpp"
 #include "json_io.hpp"
 #include <fstream>
+#include <iomanip>
 #include <stdexcept>
 #include <string>
 
@@ -414,23 +415,52 @@ static void run_to_completion(Search& s) {
  * enumerated and the sorted solution list does not depend on hscore. This
  * checks gscore correctness and completeness only; see compare_optimum for a
  * check that depends on hscore.
+ *
+ * With `partial`, the pointer search uses partial expansion: its residual
+ * states must not lose or duplicate solutions. If `ignore_worse_than` is not
+ * NaN, both searches ignore the states worse than it.
  */
 static int compare_all_solutions(const AddTree& at, HeuristicType basic_h,
-                                 HeuristicType pointer_h, const char *label) {
+                                 HeuristicType pointer_h, const char *label,
+                                 bool partial = false,
+                                 FloatT ignore_worse_than
+                                     = std::numeric_limits<FloatT>::quiet_NaN()) {
     Config basic_cfg(basic_h);
     basic_cfg.stop_when_optimal = false;
+    if (!std::isnan(ignore_worse_than))
+        basic_cfg.ignore_state_when_worse_than = ignore_worse_than;
     auto basic = basic_cfg.get_search(at, {});
     run_to_completion(*basic);
 
     Config pointer_cfg(pointer_h);
     pointer_cfg.stop_when_optimal = false;
+    pointer_cfg.partial_expansion = partial;
+    if (!std::isnan(ignore_worse_than))
+        pointer_cfg.ignore_state_when_worse_than = ignore_worse_than;
     auto pointer = pointer_cfg.get_search(at, {});
     run_to_completion(*pointer);
 
-    std::cout << "  " << label << ": basic sols=" << basic->num_solutions()
-        << ", pointer sols=" << pointer->num_solutions() << std::endl;
+    std::cout << "  " << label << (partial ? " partial" : "")
+        << ": basic sols=" << basic->num_solutions()
+        << ", pointer sols=" << pointer->num_solutions()
+        << ", steps " << basic->stats.num_steps
+        << " vs " << pointer->stats.num_steps << std::endl;
 
     bool result = basic->num_solutions() == pointer->num_solutions();
+    if (!result) {
+        size_t n = std::min(basic->num_solutions(), pointer->num_solutions());
+        size_t i = 0;
+        for (; i < n; ++i)
+            if (std::abs(basic->get_solution(i).output
+                         - pointer->get_solution(i).output) >= 1e-6)
+                break;
+        std::cout << std::setprecision(17) << "  first difference at solution "
+            << i << ": " << basic->get_solution(i).output << " (basic)";
+        if (i < pointer->num_solutions())
+            std::cout << " vs " << pointer->get_solution(i).output << " (pointer)";
+        std::cout << ", threshold " << ignore_worse_than
+            << std::setprecision(6) << std::endl;
+    }
     for (size_t i = 0; result && i < basic->num_solutions(); ++i) {
         FloatT a = basic->get_solution(i).output;
         FloatT b = pointer->get_solution(i).output;
@@ -458,7 +488,7 @@ static void run_until_stop(Search& s) {
  */
 static int compare_optimum(const AddTree& at, HeuristicType basic_h,
                            HeuristicType pointer_h, FloatT focal_eps,
-                           const char *label) {
+                           const char *label, bool partial = false) {
     Config basic_cfg(basic_h);
     basic_cfg.focal_eps = focal_eps;
     auto basic = basic_cfg.get_search(at, {});
@@ -466,6 +496,7 @@ static int compare_optimum(const AddTree& at, HeuristicType basic_h,
 
     Config pointer_cfg(pointer_h);
     pointer_cfg.focal_eps = focal_eps;
+    pointer_cfg.partial_expansion = partial;
     auto pointer = pointer_cfg.get_search(at, {});
     run_until_stop(*pointer);
 
@@ -474,7 +505,8 @@ static int compare_optimum(const AddTree& at, HeuristicType basic_h,
         FloatT a = basic->get_solution(0).output;
         FloatT b = pointer->get_solution(0).output;
         result = std::abs(a - b) < 1e-6;
-        std::cout << "  " << label << " (eps=" << focal_eps << "): optimum "
+        std::cout << "  " << label << (partial ? " partial" : "")
+            << " (eps=" << focal_eps << "): optimum "
             << a << " (basic) vs " << b << " (pointer), steps "
             << basic->stats.num_steps << " vs " << pointer->stats.num_steps
             << std::endl;
@@ -487,19 +519,51 @@ static int compare_optimum(const AddTree& at, HeuristicType basic_h,
 static int compare_pointer(const AddTree& at, const char *label) {
     std::string lmax = std::string(label) + " max pointer";
     std::string lmin = std::string(label) + " min pointer";
-    int result = 1
-        && compare_all_solutions(at, HeuristicType::MAX_OUTPUT,
-                HeuristicType::MAX_POINTER_OUTPUT, lmax.c_str())
-        && compare_all_solutions(at, HeuristicType::MIN_OUTPUT,
-                HeuristicType::MIN_POINTER_OUTPUT, lmin.c_str())
-        ;
-    for (FloatT eps : {0.8, 1.0}) {
+    int result = 1;
+    for (bool partial : {false, true}) {
         result = result
-            && compare_optimum(at, HeuristicType::MAX_OUTPUT,
-                    HeuristicType::MAX_POINTER_OUTPUT, eps, lmax.c_str())
-            && compare_optimum(at, HeuristicType::MIN_OUTPUT,
-                    HeuristicType::MIN_POINTER_OUTPUT, eps, lmin.c_str())
+            && compare_all_solutions(at, HeuristicType::MAX_OUTPUT,
+                    HeuristicType::MAX_POINTER_OUTPUT, lmax.c_str(), partial)
+            && compare_all_solutions(at, HeuristicType::MIN_OUTPUT,
+                    HeuristicType::MIN_POINTER_OUTPUT, lmin.c_str(), partial)
             ;
+        for (FloatT eps : {0.8, 1.0}) {
+            result = result
+                && compare_optimum(at, HeuristicType::MAX_OUTPUT,
+                        HeuristicType::MAX_POINTER_OUTPUT, eps, lmax.c_str(),
+                        partial)
+                && compare_optimum(at, HeuristicType::MIN_OUTPUT,
+                        HeuristicType::MIN_POINTER_OUTPUT, eps, lmin.c_str(),
+                        partial)
+                ;
+        }
+    }
+
+    // Partial expansion with a threshold: the residual states are ignored
+    // too, but no solution better than the threshold may be lost. The
+    // threshold lies halfway between the median solution output of the
+    // basic search and the next distinct one: the pointer search sums gscore
+    // in a different order, so a threshold equal to a solution's output
+    // could ignore that solution in one search but not in the other.
+    for (HeuristicType h : {HeuristicType::MAX_OUTPUT, HeuristicType::MIN_OUTPUT}) {
+        HeuristicType ph = h == HeuristicType::MAX_OUTPUT
+            ? HeuristicType::MAX_POINTER_OUTPUT
+            : HeuristicType::MIN_POINTER_OUTPUT;
+        Config cfg(h);
+        cfg.stop_when_optimal = false;
+        auto s = cfg.get_search(at, {});
+        run_to_completion(*s);
+        size_t i = s->num_solutions() / 2;
+        FloatT median = s->get_solution(i).output;
+        while (i + 1 < s->num_solutions()
+                && std::abs(s->get_solution(i+1).output - median) < 1e-6)
+            ++i;
+        if (i + 1 == s->num_solutions())
+            throw std::runtime_error("compare_pointer: no threshold");
+        FloatT threshold = 0.5 * (median + s->get_solution(i+1).output);
+        result = result && compare_all_solutions(at, h, ph,
+                h == HeuristicType::MAX_OUTPUT ? lmax.c_str() : lmin.c_str(),
+                true, threshold);
     }
     return result;
 }
@@ -672,6 +736,10 @@ int test_pointer_wide(const char *filename) {
                     HeuristicType::MAX_POINTER_OUTPUT, {}, eps, 1e-9, "max pointer 16-bit")
             && compare_lockstep(at, HeuristicType::MIN_OUTPUT,
                     HeuristicType::MIN_POINTER_OUTPUT, {}, eps, 1e-9, "min pointer 16-bit")
+            && compare_optimum(at, HeuristicType::MAX_OUTPUT,
+                    HeuristicType::MAX_POINTER_OUTPUT, eps, "max pointer 16-bit", true)
+            && compare_optimum(at, HeuristicType::MIN_OUTPUT,
+                    HeuristicType::MIN_POINTER_OUTPUT, eps, "min pointer 16-bit", true)
             ;
     }
     std::cout << "test_pointer_wide " << filename << " " << result << std::endl;
@@ -754,6 +822,27 @@ int test_pointer_cutoff(const char *filename) {
     }
 
     std::cout << "test_pointer_cutoff " << filename << " " << result << std::endl;
+    return result;
+}
+
+/** Only the pointer heuristics support Config::partial_expansion. */
+int test_partial_expansion_unsupported() {
+    AddTree at = get_simple_addtree1();
+    int result = 1;
+    for (HeuristicType h : {HeuristicType::MAX_OUTPUT,
+                            HeuristicType::MAX_COUNTING_OUTPUT,
+                            HeuristicType::MULTI_MAX_MAX_OUTPUT_DIFF}) {
+        Config c(h);
+        c.partial_expansion = true;
+        bool thrown = false;
+        try {
+            c.get_search(at, {});
+        } catch (const std::runtime_error&) {
+            thrown = true;
+        }
+        result = result && thrown;
+    }
+    std::cout << "test_partial_expansion_unsupported " << result << std::endl;
     return result;
 }
 
@@ -883,6 +972,7 @@ int main_search() {
         && test_pointer_wide("xgb-img-multiclass.json")
         && test_pointer_cutoff("xgb-img-multiclass.json")
         && test_pointer_cutoff("rf-img-multiclass.json")
+        && test_partial_expansion_unsupported()
         ;
     return !result;
 }

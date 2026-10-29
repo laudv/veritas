@@ -174,6 +174,11 @@ struct LeafConstraint {
  * - `bool sink.ignore(bound)`: true if a child whose open score is at best
  *   `bound` would be ignored (Config::ignore_state_when_worse_than). It is
  *   then counted as ignored, and the heuristic skips it.
+ * - `sink.requeue(std::move(state))` puts a partially expanded state back on
+ *   open, see PointerOutputHeuristic::expand_partial. Its box and payload
+ *   are its parent's, already stored.
+ * - `sink.payload_data(state)`: write access to the stored payload of
+ *   `state`, which must be its single owner (a popped state).
  *
  * expand_from_box is the expansion of a heuristic that scores a state from
  * its box alone, with `h.update_scores(at, prune_box, state)`. The children
@@ -303,8 +308,10 @@ public:
      * a Config and an AddTree, uniformly across heuristic types (see
      * MultiOutputHeuristic::create for the other shape this takes).
      */
-    static std::shared_ptr<Sub> create(const Config& /*conf*/,
+    static std::shared_ptr<Sub> create(const Config& conf,
                                        const AddTree& /*at*/) {
+        if (conf.partial_expansion)
+            throw std::runtime_error("partial_expansion needs a pointer heuristic");
         return std::make_shared<Sub>();
     }
 };
@@ -561,6 +568,8 @@ public:
     /** See OutputHeuristic::create -- MultiOutputHeuristic's constructor
      * additionally needs the ensemble's number of leaf values and trees. */
     static std::shared_ptr<SelfT> create(const Config& conf, const AddTree& at) {
+        if (conf.partial_expansion)
+            throw std::runtime_error("partial_expansion needs a pointer heuristic");
         return std::make_shared<SelfT>(conf, at.num_leaf_values(), at.size());
     }
 };
@@ -673,14 +682,18 @@ struct PointerOutputHeuristic {
     std::vector<uint8_t> touched_;
     std::vector<uint32_t> touched_trees_;
 
+    bool partial_expansion_ = false; // Config::partial_expansion
+
     PointerOutputHeuristic()
         : open_isworse{}
         , focal_isworse{}
         , leafiter{}
     {}
 
-    static std::shared_ptr<SelfT> create(const Config& /*conf*/, const AddTree& /*at*/) {
-        return std::make_shared<SelfT>();
+    static std::shared_ptr<SelfT> create(const Config& conf, const AddTree& /*at*/) {
+        auto h = std::make_shared<SelfT>();
+        h->partial_expansion_ = conf.partial_expansion;
+        return h;
     }
 
     /**
@@ -942,6 +955,8 @@ struct PointerOutputHeuristic {
      * `parent.open_score() - v_k + v_j`, with v_k the expanded tree's bound
      * in the parent. A child for which that is ignored by the sink is
      * skipped before its scores and box are computed.
+     *
+     * With Config::partial_expansion, see expand_partial instead.
      */
     template <typename Sink>
     void expand(const AddTreeFp& at, const FlatBoxFp& prune_box,
@@ -951,6 +966,11 @@ struct PointerOutputHeuristic {
         if (parent_flatbox_.size() < num_features())
             parent_flatbox_.resize(num_features(), IntervalFp());
         child_flatbox_ = parent_flatbox_;
+
+        if (partial_expansion_) {
+            expand_partial(parent, sink);
+            return;
+        }
 
         size_t tree = static_cast<size_t>(parent.next_tree);
         size_t node_offset = trees_[tree].node_offset;
@@ -968,6 +988,67 @@ struct PointerOutputHeuristic {
                                       constraints_end(leaf));
             sink.push(std::move(child), success);
         }
+    }
+
+    /**
+     * Partial expansion (Config::partial_expansion). Let T be the expanded
+     * tree and k its pointer in `parent`. Only the children of the best
+     * overlapping leaves of T, those with value v_k, are generated, in
+     * sorted order. They are found by scanning T's sorted leaves from k up
+     * to the next overlapping leaf k' with a worse value. The parent is then
+     * put back on open as a residual state: the same box, with T's pointer
+     * at k'. Every pointer excludes the leaves before it, so the residual is
+     * the parent minus the children generated so far, and its open score is
+     * parent_open - v_k + v_k'.
+     *
+     * The residual reuses the parent: the same stored box and payload, with
+     * T's pointer overwritten in place. After its expansion, the popped
+     * parent is the payload's single owner (its children store their own),
+     * so a residual uses no store memory. Its hscore is updated in O(1).
+     *
+     * The residual's next_tree stays T, although T's bound is now worse:
+     * its box still includes T's excluded leaves, so the other trees keep
+     * the parent's (looser) bounds, and expanding it on another tree would
+     * split a box with excluded regions into fragments, many of them empty.
+     * Expanding T again generates T's next children with their own boxes.
+     *
+     * A residual's scan starts where its parent's stopped, so over all
+     * re-expansions of a state, each leaf of T is scanned once. When the
+     * residual or the next child would be ignored, so would be all later
+     * children: the expansion stops (early cutoff).
+     */
+    template <typename Sink>
+    void expand_partial(const State& parent, Sink& sink) {
+        size_t tree = static_cast<size_t>(parent.next_tree);
+        const TreeInfo& info = trees_[tree];
+        FloatT vk = values_[info.leaf_offset + parent.payload.begin[tree]];
+        FloatT other_bound = parent.open_score() - vk;
+
+        size_t k = parent.payload.begin[tree];
+        for (; k < info.num_leaves; ++k) {
+            size_t leaf = info.leaf_offset + k;
+            if (!leaf_overlaps(leaf, parent_flatbox_))
+                continue;
+            if (values_[leaf] != vk)
+                break; // the residual's pointer k'
+            if (sink.ignore(other_bound + vk))
+                return;
+            State child;
+            bool success = update_child(parent, tree, leaf, child);
+            child.box = sink.make_box(parent, constraints_begin(leaf),
+                                      constraints_end(leaf));
+            sink.push(std::move(child), success);
+        }
+
+        if (k == info.num_leaves) // no leaf left: the parent is done
+            return;
+        if (sink.ignore(other_bound + values_[info.leaf_offset + k]))
+            return;
+
+        State residual = parent;
+        residual.hscore = parent.hscore - vk + values_[info.leaf_offset + k];
+        sink.payload_data(parent)[tree] = static_cast<PtrT>(k);
+        sink.requeue(std::move(residual));
     }
 
     /**

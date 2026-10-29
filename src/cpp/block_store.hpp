@@ -9,8 +9,11 @@
 #ifndef VERITAS_BLOCK_STORE_HPP
 #define VERITAS_BLOCK_STORE_HPP
 
+#include "basics.hpp"
+
 #include <vector>
 #include <iostream>
+#include <stdexcept>
 
 namespace veritas {
 
@@ -23,7 +26,8 @@ public:
 
 
 /**
- * Store immutable dynamically-sized arrays of type T in stable memory.
+ * Store immutable dynamically-sized arrays of type T in stable memory (see
+ * mutable_data for the one exception).
  * Pointers returned by `BlockStore::store` are stable for as long as this
  * object lives.
  */
@@ -121,6 +125,19 @@ public:
     template <typename Container>
     Ref store(const Container& c, size_t rem_memory_capacity)
     { return store(c.begin(), c.end(), rem_memory_capacity); }
+
+    /**
+     * Write access to the non-empty array `r` stored earlier. The arrays are
+     * immutable by convention: only write to an array that has a single
+     * owner (see SearchImpl::ChildSink::payload_data). The blocks are not
+     * const, so writing through the const_iterator's element is defined.
+     */
+    T *mutable_data(const Ref& r) {
+        if constexpr (check_sanity())
+            if (r.begin == r.end)
+                throw std::runtime_error("mutable_data: empty array");
+        return const_cast<T *>(&*r.begin);
+    }
 };
 
 } // namespace veritas

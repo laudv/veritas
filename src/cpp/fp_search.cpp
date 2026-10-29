@@ -362,6 +362,24 @@ private:
         }
 
         /**
+         * Put a partially expanded state back on open. Its box and payload
+         * are its parent's, already stored.
+         */
+        void requeue(State&& state) {
+            if (search.keep_state_(state, true))
+                search.push_to_open_(std::move(state));
+        }
+
+        /**
+         * Write access to the stored payload of `state`. Only for a state
+         * that is the payload's single owner: a popped state, whose children
+         * store their own payloads (see BlockStore::mutable_data).
+         */
+        auto *payload_data(const State& state) {
+            return search.payload_store_.mutable_data(state.payload);
+        }
+
+        /**
          * True if a child whose open score is at best `bound` would be
          * ignored (see Config::ignore_state_when_worse_than); it is then
          * counted as ignored, and need not be constructed.
@@ -383,12 +401,17 @@ private:
         push_to_heap_(open_, std::move(state), heuristic->open_isworse);
     }
 
-    /** False (and counted in `stats`) if `state` is not pushed to open. */
+    /**
+     * False (and counted in `stats`) if `state` is not pushed to open. A
+     * failed update_scores may leave the state invalid (e.g. an empty child
+     * of a partially expanded state, see PointerOutputHeuristic), so it is
+     * checked first.
+     */
     bool keep_state_(const State& state, bool update_score_success) {
-        if (!state.is_valid_state()) {
-            std::cout << "Warning: new state invalid\n";
-        } else if (!update_score_success) {
+        if (!update_score_success) {
             ++stats.num_update_scores_fails;
+        } else if (!state.is_valid_state()) {
+            std::cout << "Warning: new state invalid\n";
         } else if (heuristic->open_isworse(
                    state.open_score(),
                    config.ignore_state_when_worse_than)) {

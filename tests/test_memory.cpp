@@ -93,10 +93,47 @@ int test_memory_pointer() {
     return result;
 }
 
+/**
+ * A residual state of partial expansion reuses its parent's stored box and
+ * payload. Run to completion without a threshold, every state is expanded
+ * fully, so partial expansion generates the same children as full
+ * expansion (a residual keeps its next_tree): the stores must hold exactly
+ * the same amount of data.
+ */
+int test_memory_partial() {
+    AddTree at = read_addtree("xgb-img-multiclass.json").make_singleclass(0);
+
+    auto run = [&](bool partial) {
+        Config config(HeuristicType::MAX_POINTER_OUTPUT);
+        config.stop_when_optimal = false;
+        config.partial_expansion = partial;
+        auto search = config.get_search(at, {});
+        StopReason r = StopReason::NONE;
+        while (r != StopReason::NO_MORE_OPEN)
+            r = search->steps(1000);
+        return search;
+    };
+
+    auto full = run(false);
+    auto partial = run(true);
+    std::cout << "  full: " << full->stats.num_steps << " steps, memory "
+        << full->get_used_memory() << ", partial: "
+        << partial->stats.num_steps << " steps, memory "
+        << partial->get_used_memory() << std::endl;
+
+    bool result = partial->stats.num_steps > full->stats.num_steps
+        && partial->num_solutions() == full->num_solutions()
+        && partial->get_used_memory() == full->get_used_memory();
+
+    std::cout << "test_memory_partial " << result << std::endl;
+    return result;
+}
+
 int main_memory() {
     int result = 1
         && test_memory1()
         && test_memory_pointer()
+        && test_memory_partial()
         ;
     return !result;
 }
