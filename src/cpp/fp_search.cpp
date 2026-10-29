@@ -328,9 +328,12 @@ private:
     struct ChildSink {
         SearchImpl& search;
 
-        /** Store the parent's box refined by the constraints [cbegin, cend). */
-        BoxRefFp store_box(const State& parent, const LeafConstraint *cbegin,
-                           const LeafConstraint *cend) {
+        /**
+         * The parent's box refined by the constraints [cbegin, cend), in
+         * `boxbuf_`: valid until the next make_box call. push stores it.
+         */
+        BoxRefFp make_box(const State& parent, const LeafConstraint *cbegin,
+                          const LeafConstraint *cend) {
             auto& boxbuf = search.boxbuf_;
             boxbuf.clear();
             std::copy(parent.box.begin(), parent.box.end(),
@@ -340,16 +343,35 @@ private:
             for (const LeafConstraint *c = cbegin; c != cend; ++c)
                 box.refine_box(c->feat_id, c->ival);
 
-            auto ref = search.store_.store(
-                    boxbuf, search.get_remaining_unallocated_memory_());
-            return BoxRefFp(ref.begin, ref.end);
+            return BoxRefFp(boxbuf.begin(), boxbuf.end());
         }
 
-        /** Push a scored child, with the heuristic's payload. */
+        /**
+         * Push a scored child whose box was made by the last make_box call.
+         * Only a child that is pushed to open stores its box and the
+         * heuristic's payload.
+         */
         void push(State&& child, bool success) {
-            if (success)
-                search.store_payload_(child);
-            search.push_to_open_if_valid_(std::move(child), success);
+            if (!search.keep_state_(child, success))
+                return;
+            auto ref = search.store_.store(
+                    search.boxbuf_, search.get_remaining_unallocated_memory_());
+            child.box = BoxRefFp(ref.begin, ref.end);
+            search.store_payload_(child);
+            search.push_to_open_(std::move(child));
+        }
+
+        /**
+         * True if a child whose open score is at best `bound` would be
+         * ignored (see Config::ignore_state_when_worse_than); it is then
+         * counted as ignored, and need not be constructed.
+         */
+        bool ignore(FloatT bound) {
+            if (!search.heuristic->open_isworse(
+                    bound, search.config.ignore_state_when_worse_than))
+                return false;
+            ++search.stats.num_states_ignored;
+            return true;
         }
     };
 
@@ -361,7 +383,8 @@ private:
         push_to_heap_(open_, std::move(state), heuristic->open_isworse);
     }
 
-    void push_to_open_if_valid_(State&& state, bool update_score_success) {
+    /** False (and counted in `stats`) if `state` is not pushed to open. */
+    bool keep_state_(const State& state, bool update_score_success) {
         if (!state.is_valid_state()) {
             std::cout << "Warning: new state invalid\n";
         } else if (!update_score_success) {
@@ -371,8 +394,14 @@ private:
                    config.ignore_state_when_worse_than)) {
             ++stats.num_states_ignored;
         } else {
-            push_to_open_(std::move(state));
+            return true;
         }
+        return false;
+    }
+
+    void push_to_open_if_valid_(State&& state, bool update_score_success) {
+        if (keep_state_(state, update_score_success))
+            push_to_open_(std::move(state));
     }
 
 

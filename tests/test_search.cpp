@@ -538,21 +538,27 @@ static bool close(FloatT a, FloatT b, FloatT tol) {
  * the searches must visit the same states in the same order: compare the
  * bounds after every step. The pointer heuristic sums gscore in a different
  * order, hence the tolerance `tol`.
+ *
+ * If `ignore_worse_than` is not NaN, both searches ignore the states worse
+ * than it, and they must ignore the same states: the pointer heuristic skips
+ * them before they are constructed (early cutoff), the basic heuristic after.
  */
 static int compare_lockstep(const AddTree& at, HeuristicType basic_h,
                             HeuristicType other_h, const FlatBox& prune_box,
-                            FloatT focal_eps, FloatT tol, const char *label) {
-    Config basic_cfg(basic_h);
-    basic_cfg.focal_eps = focal_eps;
-    basic_cfg.stop_when_optimal = false;
-    basic_cfg.stop_when_num_solutions_exceeds = 50;
-    auto basic = basic_cfg.get_search(at, prune_box);
-
-    Config other_cfg(other_h);
-    other_cfg.focal_eps = focal_eps;
-    other_cfg.stop_when_optimal = false;
-    other_cfg.stop_when_num_solutions_exceeds = 50;
-    auto other = other_cfg.get_search(at, prune_box);
+                            FloatT focal_eps, FloatT tol, const char *label,
+                            FloatT ignore_worse_than
+                                = std::numeric_limits<FloatT>::quiet_NaN()) {
+    auto get_search = [&](HeuristicType h) {
+        Config cfg(h);
+        cfg.focal_eps = focal_eps;
+        cfg.stop_when_optimal = false;
+        cfg.stop_when_num_solutions_exceeds = 50;
+        if (!std::isnan(ignore_worse_than))
+            cfg.ignore_state_when_worse_than = ignore_worse_than;
+        return cfg.get_search(at, prune_box);
+    };
+    auto basic = get_search(basic_h);
+    auto other = get_search(other_h);
 
     int result = 1;
     StopReason ra = StopReason::NONE, rb = StopReason::NONE;
@@ -566,14 +572,22 @@ static int compare_lockstep(const AddTree& at, HeuristicType basic_h,
             other->get_solution(0);
         Bounds a = basic->current_bounds();
         Bounds b = other->current_bounds();
+        const Statistics& sa = basic->stats;
+        const Statistics& sb = other->stats;
         if (ra != rb || !close(a.top_of_open, b.top_of_open, tol)
                 || !close(a.atleast, b.atleast, tol)
-                || basic->num_solutions() != other->num_solutions()) {
+                || basic->num_solutions() != other->num_solutions()
+                || sa.num_states_ignored != sb.num_states_ignored
+                || sa.num_update_scores_fails != sb.num_update_scores_fails) {
             std::cout << "  " << label << " DIVERGED at step " << steps
                 << ": top_of_open " << a.top_of_open << " vs " << b.top_of_open
                 << ", atleast " << a.atleast << " vs " << b.atleast
                 << ", sols " << basic->num_solutions()
-                << " vs " << other->num_solutions() << std::endl;
+                << " vs " << other->num_solutions()
+                << ", ignored " << sa.num_states_ignored
+                << " vs " << sb.num_states_ignored
+                << ", fails " << sa.num_update_scores_fails
+                << " vs " << sb.num_update_scores_fails << std::endl;
             result = 0;
             break;
         }
@@ -593,7 +607,8 @@ static int compare_lockstep(const AddTree& at, HeuristicType basic_h,
         result = basic->get_solution(0).output == basic->current_bounds().atleast;
 
     std::cout << "  " << label << " (eps=" << focal_eps << ", "
-        << steps << " steps, " << basic->num_solutions() << " sols) lockstep "
+        << steps << " steps, " << basic->num_solutions() << " sols, "
+        << other->stats.num_states_ignored << " ignored) lockstep "
         << result << std::endl;
     return result;
 }
@@ -691,6 +706,54 @@ int test_pointer_lockstep(const char *filename) {
         && compare_lockstep_all(at, prune_box, "prune box")
         ;
     std::cout << "test_pointer_lockstep " << filename << " " << result << std::endl;
+    return result;
+}
+
+/**
+ * Early cutoff of PointerOutputHeuristic::expand: with
+ * ignore_state_when_worse_than set, the pointer search must still ignore the
+ * same states as the basic search. The threshold is placed on the worse side
+ * of the optimum, at a fraction of the root bound's distance to it, so that
+ * states are ignored, but solutions are still found.
+ */
+int test_pointer_cutoff(const char *filename) {
+    std::cout << "\n\n===========================\n\n";
+    AddTree at = read_addtree(filename).make_singleclass(0);
+
+    int result = 1;
+    for (HeuristicType h : {HeuristicType::MAX_OUTPUT, HeuristicType::MIN_OUTPUT}) {
+        HeuristicType ph = h == HeuristicType::MAX_OUTPUT
+            ? HeuristicType::MAX_POINTER_OUTPUT
+            : HeuristicType::MIN_POINTER_OUTPUT;
+
+        Config cfg(h);
+        auto s = cfg.get_search(at, {});
+        FloatT root = s->current_bounds().top_of_open;
+        run_until_stop(*s);
+        if (!s->is_optimal())
+            throw std::runtime_error("test_pointer_cutoff: no optimum");
+        FloatT opt = s->get_solution(0).output;
+
+        for (FloatT frac : {0.1, 0.5}) {
+            FloatT threshold = opt - frac * (root - opt);
+            for (FloatT eps : {0.8, 1.0}) {
+                std::string label = std::string(h == HeuristicType::MAX_OUTPUT
+                        ? "max" : "min") + " cutoff " + std::to_string(threshold);
+                result = result && compare_lockstep(at, h, ph, {}, eps, 1e-9,
+                        label.c_str(), threshold);
+            }
+        }
+
+        // The cutoff must actually happen.
+        Config pcfg(ph);
+        pcfg.stop_when_optimal = false;
+        pcfg.ignore_state_when_worse_than = opt - 0.1 * (root - opt);
+        auto p = pcfg.get_search(at, {});
+        p->steps(1000);
+        result = result && p->stats.num_states_ignored > 0;
+    }
+
+    std::cout << "test_pointer_cutoff " << filename << " " << result << std::endl;
     return result;
 }
 
@@ -818,6 +881,8 @@ int main_search() {
         && test_pointer_lockstep("xgb-img-multiclass.json")
         && test_pointer_lockstep("rf-img-multiclass.json")
         && test_pointer_wide("xgb-img-multiclass.json")
+        && test_pointer_cutoff("xgb-img-multiclass.json")
+        && test_pointer_cutoff("rf-img-multiclass.json")
         ;
     return !result;
 }

@@ -115,14 +115,28 @@
   leaves from its pointer. It tests every remaining leaf where the
   `LeafIter` only visits overlapping subtrees, and was slower than before
   for MIN at radius 0.2 (5-13% fewer steps).
-- [ ] Follow-ups that need the children in best-first order (sorted scan,
-  or sort the `LeafIter` result by leaf index): stop the enumeration once
-  `parent_open - v_k + v_j` is worse than `ignore_state_when_worse_than`
-  (also skips storing their boxes: the pointer heuristic calls
-  `sink.store_box` for every child, also for those that are then ignored), and partial expansion (re-queue the parent with
-  the expanded tree's pointer advanced; the pointer then excludes leaves
-  that still overlap the box). Best-first emission changes tie-breaking in
-  open, so `compare_lockstep` would need to tolerate ties.
+- [x] Early cutoff with `ignore_state_when_worse_than`. The child of leaf j
+  has an open score of at best `parent_open - v_k + v_j` (v_k: the expanded
+  tree's bound in the parent; the other trees' bounds only get worse), so
+  `PointerOutputHeuristic::expand` asks `sink.ignore(bound)` before
+  computing the child's scores and box. This does not need best-first
+  order: the check is per leaf, in LeafIter order, so the search and the
+  ignored counts are unchanged (`test_pointer_cutoff`). For all
+  heuristics, `ChildSink` now builds a child's box in a scratch buffer
+  (`make_box`) and stores it, and the payload, only if the child is pushed
+  to open: ignored and failed children no longer use memory.
+
+  Measured (pointer, 500 trees, radius 0.1, 5 s, threshold `pred + frac *
+  (root_bound - pred)`): RF frac 0.9: 6-16% more steps, 8-22% less memory
+  per step; XGBoost frac 0.5: up to 25% more steps and 30% less memory per
+  step. No effect when the threshold is easily met (few states ignored) or
+  when the root is already pruned.
+- [ ] Partial expansion: generate only the best children, and re-queue the
+  parent with the expanded tree's pointer advanced; the pointer then
+  excludes leaves that still overlap the box. Needs the children in
+  best-first order (sort the `LeafIter` result by leaf index). Best-first
+  emission changes tie-breaking in open, so `compare_lockstep` would need
+  to tolerate ties.
 - [ ] Some XGBoost instances (depth 6, 500 trees, radius 0.1) run at
   100-250 us/step with `MAX/MIN_POINTER_OUTPUT` (same before and after the
   above). Instrumented, two independent costs:

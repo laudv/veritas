@@ -163,13 +163,17 @@ struct LeafConstraint {
  * `parent.next_tree` that overlaps the parent's box. The Sink is
  * SearchImpl::ChildSink (fp_search.cpp):
  *
- * - `BoxRefFp sink.store_box(parent, cbegin, cend)` stores the parent's box
- *   refined by the LeafConstraints [cbegin, cend) and returns it.
- * - `sink.push(std::move(child), success)` pushes a scored child to open,
- *   with the heuristic's payload() if it has one; `success` is what
- *   update_scores would return.
- *
- * Both may throw BlockStoreOOM.
+ * - `BoxRefFp sink.make_box(parent, cbegin, cend)` returns the parent's box
+ *   refined by the LeafConstraints [cbegin, cend), in a scratch buffer that
+ *   is valid until the next make_box call.
+ * - `sink.push(std::move(child), success)` pushes a scored child, whose box
+ *   was made by the last make_box call, to open. `success` is what
+ *   update_scores would return. Only a child that is not ignored stores
+ *   its box and the heuristic's payload() if it has one; this may throw
+ *   BlockStoreOOM.
+ * - `bool sink.ignore(bound)`: true if a child whose open score is at best
+ *   `bound` would be ignored (Config::ignore_state_when_worse_than). It is
+ *   then counted as ignored, and the heuristic skips it.
  *
  * expand_from_box is the expansion of a heuristic that scores a state from
  * its box alone, with `h.update_scores(at, prune_box, state)`. The children
@@ -195,8 +199,8 @@ void expand_from_box(H& h, LeafIter<TreeFp>& iter,
                             is_left ? std::get<0>(ivals) : std::get<1>(ivals)});
         }
         typename H::State child;
-        child.box = sink.store_box(parent, path.data(),
-                                   path.data() + path.size());
+        child.box = sink.make_box(parent, path.data(),
+                                  path.data() + path.size());
         bool success = h.update_scores(at, prune_box, child);
         sink.push(std::move(child), success);
     }
@@ -932,6 +936,12 @@ struct PointerOutputHeuristic {
      * cheaper when few leaves overlap. Emitting in LeafIter order also keeps
      * the search identical to BasicOutputHeuristic's: open breaks ties by
      * insertion order (see compare_lockstep in test_search.cpp).
+     *
+     * Early cutoff: the bounds of the other trees can only get worse in a
+     * child, so the open score of the child of leaf j is at best
+     * `parent.open_score() - v_k + v_j`, with v_k the expanded tree's bound
+     * in the parent. A child for which that is ignored by the sink is
+     * skipped before its scores and box are computed.
      */
     template <typename Sink>
     void expand(const AddTreeFp& at, const FlatBoxFp& prune_box,
@@ -944,14 +954,18 @@ struct PointerOutputHeuristic {
 
         size_t tree = static_cast<size_t>(parent.next_tree);
         size_t node_offset = trees_[tree].node_offset;
+        FloatT other_bound = parent.open_score()
+            - values_[trees_[tree].leaf_offset + parent.payload.begin[tree]];
         leafiter.clear(); // the sink may have thrown BlockStoreOOM mid-iteration
         leafiter.setup_tree(at[tree]);
         for (NodeId n = leafiter.next(); n != -1; n = leafiter.next()) {
             size_t leaf = node_leaf_[node_offset + static_cast<size_t>(n)];
+            if (sink.ignore(other_bound + values_[leaf]))
+                continue;
             State child;
             bool success = update_child(parent, tree, leaf, child);
-            child.box = sink.store_box(parent, constraints_begin(leaf),
-                                       constraints_end(leaf));
+            child.box = sink.make_box(parent, constraints_begin(leaf),
+                                      constraints_end(leaf));
             sink.push(std::move(child), success);
         }
     }
