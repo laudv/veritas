@@ -266,8 +266,6 @@ private:
             try {
                 expand_(state);
             } catch (const BlockStoreOOM&) {
-                leafiter_.clear();
-
                 /*
                  * This leaves Veritas in an invalid state because some state
                  * expansions might not have been added to the open list. We
@@ -319,41 +317,41 @@ private:
         //          << ", t=" << time_since_start() << "s"
         //          << ", m=" << (get_used_memory()/1024.0/1024.0) << "mb"
         //          << std::endl;
-        const TreeFp& t = atfp_[state.next_tree];
-        leafiter_.setup(t, state.box, prune_box_);
-        heuristic->prepare_expand(atfp_, prune_box_, state);
-
-        for (NodeId leaf_id = leafiter_.next(); leaf_id != -1;
-             leaf_id = leafiter_.next()) {
-            construct_and_push_state_(state, t, leaf_id);
-        }
+        ChildSink sink{*this};
+        heuristic->expand(atfp_, prune_box_, state, sink);
     }
 
-    void construct_and_push_state_(const State& parent, const TreeFp& t,
-                                   NodeId leaf_id) {
-        // Construct the box for the new state
-        boxbuf_.clear();
-        std::copy(parent.box.begin(), parent.box.end(),
-                  std::back_inserter(boxbuf_));
+    /**
+     * The search's side of Heuristic::expand, see expand_from_box
+     * (heuristics.hpp).
+     */
+    struct ChildSink {
+        SearchImpl& search;
 
-        BoxFp box{boxbuf_};
-        for (NodeId par_id = leaf_id; !t.is_root(par_id);) {
-            bool is_left = t.is_left_child(par_id);
-            par_id = t.parent(par_id);
-            box.refine_box(t.get_split(par_id), is_left);
+        /** Store the parent's box refined by the constraints [cbegin, cend). */
+        BoxRefFp store_box(const State& parent, const LeafConstraint *cbegin,
+                           const LeafConstraint *cend) {
+            auto& boxbuf = search.boxbuf_;
+            boxbuf.clear();
+            std::copy(parent.box.begin(), parent.box.end(),
+                      std::back_inserter(boxbuf));
+
+            BoxFp box{boxbuf};
+            for (const LeafConstraint *c = cbegin; c != cend; ++c)
+                box.refine_box(c->feat_id, c->ival);
+
+            auto ref = search.store_.store(
+                    boxbuf, search.get_remaining_unallocated_memory_());
+            return BoxRefFp(ref.begin, ref.end);
         }
 
-        auto ref = store_.store(boxbuf_, get_remaining_unallocated_memory_());
-
-        State new_state;
-        new_state.box = BoxRefFp(ref.begin, ref.end);
-        bool success = heuristic->update_scores(atfp_, prune_box_, parent,
-                                                leaf_id, new_state);
-        if (success)
-            store_payload_(new_state);
-
-        push_to_open_if_valid_(std::move(new_state), success);
-    }
+        /** Push a scored child, with the heuristic's payload. */
+        void push(State&& child, bool success) {
+            if (success)
+                search.store_payload_(child);
+            search.push_to_open_if_valid_(std::move(child), success);
+        }
+    };
 
     State pop_from_open_() {
         return pop_from_heap_(open_, heuristic->open_isworse);

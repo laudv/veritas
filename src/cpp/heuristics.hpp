@@ -146,6 +146,62 @@ struct OutputStateOpenIsWorse {
     }
 };
 
+/** One feature constraint of a leaf's box. */
+struct LeafConstraint {
+    FeatId feat_id;
+    IntervalFp ival;
+};
+
+/**
+ * Expansion: every heuristic has a member
+ *
+ *     template <typename Sink>
+ *     void expand(const AddTreeFp& at, const FlatBoxFp& prune_box,
+ *                 const State& parent, Sink& sink);
+ *
+ * that generates the children of `parent`, one per leaf of
+ * `parent.next_tree` that overlaps the parent's box. The Sink is
+ * SearchImpl::ChildSink (fp_search.cpp):
+ *
+ * - `BoxRefFp sink.store_box(parent, cbegin, cend)` stores the parent's box
+ *   refined by the LeafConstraints [cbegin, cend) and returns it.
+ * - `sink.push(std::move(child), success)` pushes a scored child to open,
+ *   with the heuristic's payload() if it has one; `success` is what
+ *   update_scores would return.
+ *
+ * Both may throw BlockStoreOOM.
+ *
+ * expand_from_box is the expansion of a heuristic that scores a state from
+ * its box alone, with `h.update_scores(at, prune_box, state)`. The children
+ * are generated in LeafIter order, and their constraints are the splits on
+ * the leaf's root path (a feature can occur more than once).
+ */
+template <typename H, typename Sink>
+void expand_from_box(H& h, LeafIter<TreeFp>& iter,
+                     std::vector<LeafConstraint>& path,
+                     const AddTreeFp& at, const FlatBoxFp& prune_box,
+                     const typename H::State& parent, Sink& sink) {
+    const TreeFp& t = at[parent.next_tree];
+    iter.clear(); // the sink may have thrown BlockStoreOOM mid-iteration
+    iter.setup(t, parent.box, prune_box);
+    for (NodeId leaf_id = iter.next(); leaf_id != -1; leaf_id = iter.next()) {
+        path.clear();
+        for (NodeId n = leaf_id; !t.is_root(n);) {
+            bool is_left = t.is_left_child(n);
+            n = t.parent(n);
+            const LtSplitFp& s = t.get_split(n);
+            auto ivals = s.get_intervals();
+            path.push_back({s.feat_id,
+                            is_left ? std::get<0>(ivals) : std::get<1>(ivals)});
+        }
+        typename H::State child;
+        child.box = sink.store_box(parent, path.data(),
+                                   path.data() + path.size());
+        bool success = h.update_scores(at, prune_box, child);
+        sink.push(std::move(child), success);
+    }
+}
+
 
 template <typename OpenIsWorse, typename FocalIsWorse, typename Sub>
 struct OutputHeuristic {
@@ -160,8 +216,13 @@ struct OutputHeuristic {
     FocalIsWorseT focal_isworse;
     LeafIter<TreeFp> leafiter;
 
+private:
+    LeafIter<TreeFp> child_iter_; // see expand; leafiter is used by update_scores
+    std::vector<LeafConstraint> path_; // see expand_from_box
+
+public:
     OutputHeuristic()
-        : open_isworse{}, focal_isworse{}, leafiter{} {}
+        : open_isworse{}, focal_isworse{}, leafiter{}, child_iter_{}, path_{} {}
 
     bool update_scores(const AddTreeFp& at, const FlatBoxFp& prune_box,
                        State &state) {
@@ -201,23 +262,13 @@ struct OutputHeuristic {
         return true; // true = success
     }
 
-    /**
-     * Trivial forwarding overload for the wider incremental-friendly
-     * interface used by construct_and_push_state_ (fp_search.cpp): this
-     * heuristic recomputes from scratch regardless of parent/leaf_id, so
-     * it just ignores them. See PointerOutputHeuristic for a heuristic
-     * that actually uses them.
-     */
-    bool update_scores(const AddTreeFp& at, const FlatBoxFp& prune_box,
-                       const State& /*parent*/, NodeId /*leaf_id*/,
-                       State& state) {
-        return update_scores(at, prune_box, state);
+    /** See expand_from_box. */
+    template <typename Sink>
+    void expand(const AddTreeFp& at, const FlatBoxFp& prune_box,
+                const State& parent, Sink& sink) {
+        expand_from_box(static_cast<Sub&>(*this), child_iter_, path_, at,
+                        prune_box, parent, sink);
     }
-
-    /** Called by SearchImpl::expand_ once before the children of `parent`
-     * are constructed. No-op here; see PointerOutputHeuristic. */
-    void prepare_expand(const AddTreeFp& /*at*/, const FlatBoxFp& /*prune_box*/,
-                        const State& /*parent*/) {}
 
     /** Sub needs to implement this: */
     void initialize_gscore(const AddTreeFp & /*at*/,
@@ -379,6 +430,11 @@ struct MultiOutputHeuristic {
 
     LeafIter<TreeFp> leafiter;
 
+private:
+    LeafIter<TreeFp> child_iter_; // see expand; leafiter is used by update_scores
+    std::vector<LeafConstraint> path_; // see expand_from_box
+
+public:
     MultiOutputHeuristic(const Config& conf, int num_leaf_values,
                          size_t num_trees)
         : num_leaf_values(num_leaf_values)
@@ -390,6 +446,8 @@ struct MultiOutputHeuristic {
         , focal_isworse()
         , class_isworse()
         , leafiter()
+        , child_iter_()
+        , path_()
     {
         gc =    &buf[0 * num_leaf_values];
         hc =    &buf[1 * num_leaf_values];
@@ -473,17 +531,12 @@ struct MultiOutputHeuristic {
         return !g0_good_enough;
     }
 
-    /** See OutputHeuristic's overload of the same name -- trivial
-     * forwarding for the incremental-friendly interface. */
-    bool update_scores(const AddTreeFp& at, const FlatBoxFp& prune_box,
-                       const State& /*parent*/, NodeId /*leaf_id*/,
-                       State& state) {
-        return update_scores(at, prune_box, state);
+    /** See expand_from_box. */
+    template <typename Sink>
+    void expand(const AddTreeFp& at, const FlatBoxFp& prune_box,
+                const State& parent, Sink& sink) {
+        expand_from_box(*this, child_iter_, path_, at, prune_box, parent, sink);
     }
-
-    /** See OutputHeuristic::prepare_expand. */
-    void prepare_expand(const AddTreeFp& /*at*/, const FlatBoxFp& /*prune_box*/,
-                        const State& /*parent*/) {}
 
     void initialize_state(const AddTreeFp& at, OutputState& state) {
         for (int i = 0; i < num_leaf_values; ++i) {
@@ -593,19 +646,15 @@ struct PointerOutputHeuristic {
         uint32_t tree;
     };
 
-    /** One feature constraint of a leaf's box. */
-    struct LeafConstraint {
-        FeatId feat_id;
-        IntervalFp ival;
-    };
-
     struct TreeInfo {
         uint32_t num_leaves;
         uint32_t leaf_offset; // into values_ and constraint_begin_
+        uint32_t node_offset; // into node_leaf_
     };
 
     std::vector<TreeInfo> trees_;
     std::vector<FloatT> values_; // per tree, best leaf first
+    std::vector<uint32_t> node_leaf_; // tree i, leaf node n: node_leaf_[node_offset + n] indexes values_
     std::vector<size_t> constraint_begin_; // leaf i: [constraint_begin_[i], constraint_begin_[i+1])
     std::vector<LeafConstraint> constraints_;
     std::vector<NodeEntry> entries_; // grouped by feature, sorted by rank
@@ -615,9 +664,8 @@ struct PointerOutputHeuristic {
 
     // Reused scratch buffers -- avoid a heap allocation on every state.
     std::vector<PtrT> buf_; // the pointers of the state last updated
-    FlatBoxFp parent_flatbox_; // flatbox of the state last passed to prepare_expand
-    FlatBoxFp child_flatbox_; // == parent_flatbox_ between update_scores calls
-    std::vector<FeatId> refined_feats_;
+    FlatBoxFp parent_flatbox_; // flatbox of the state last passed to expand
+    FlatBoxFp child_flatbox_; // == parent_flatbox_ between update_child calls
     std::vector<uint8_t> touched_;
     std::vector<uint32_t> touched_trees_;
 
@@ -646,6 +694,7 @@ struct PointerOutputHeuristic {
     void build_tables(const AddTreeFp& at) {
         trees_.clear();
         values_.clear();
+        node_leaf_.clear();
         constraint_begin_.assign(1, 0);
         constraints_.clear();
 
@@ -681,10 +730,14 @@ struct PointerOutputHeuristic {
             });
 
             trees_.push_back({static_cast<uint32_t>(leaves.size()),
-                              static_cast<uint32_t>(values_.size())});
+                              static_cast<uint32_t>(values_.size()),
+                              static_cast<uint32_t>(node_leaf_.size())});
+            node_leaf_.resize(node_leaf_.size() + t.num_nodes());
             for (size_t i : order) {
                 NodeId leaf = leaves[i];
                 values_.push_back(t.leaf_value(leaf, 0));
+                node_leaf_[trees_.back().node_offset + static_cast<size_t>(leaf)]
+                    = static_cast<uint32_t>(values_.size() - 1);
 
                 // The leaf's box, one interval per feature on its root path
                 size_t begin = constraints_.size();
@@ -858,50 +911,79 @@ struct PointerOutputHeuristic {
         return finalize_state(state);
     }
 
-    void prepare_expand(const AddTreeFp& /*at*/, const FlatBoxFp& prune_box,
-                        const State& parent) {
+    /** The constraints of leaf `leaf` (index into values_), see LeafConstraint. */
+    const LeafConstraint *constraints_begin(size_t leaf) const {
+        return constraints_.data() + constraint_begin_[leaf];
+    }
+    const LeafConstraint *constraints_end(size_t leaf) const {
+        return constraints_.data() + constraint_begin_[leaf+1];
+    }
+
+    /**
+     * See expand_from_box for the interface. The children are generated in
+     * LeafIter order, but unlike expand_from_box, the expanded tree resolves
+     * to the leaf directly, and the child's box is refined by the leaf's
+     * precomputed constraints (at most one per feature) instead of its root
+     * path.
+     *
+     * The leaves are found with a LeafIter, not by scanning the expanded
+     * tree's sorted leaves from its pointer: the scan tests every remaining
+     * leaf, the LeafIter only the subtrees that overlap the box, which is
+     * cheaper when few leaves overlap. Emitting in LeafIter order also keeps
+     * the search identical to BasicOutputHeuristic's: open breaks ties by
+     * insertion order (see compare_lockstep in test_search.cpp).
+     */
+    template <typename Sink>
+    void expand(const AddTreeFp& at, const FlatBoxFp& prune_box,
+                const State& parent, Sink& sink) {
         leafiter.setup_flatbox(parent.box, prune_box);
         parent_flatbox_ = leafiter.flatbox;
         if (parent_flatbox_.size() < num_features())
             parent_flatbox_.resize(num_features(), IntervalFp());
         child_flatbox_ = parent_flatbox_;
+
+        size_t tree = static_cast<size_t>(parent.next_tree);
+        size_t node_offset = trees_[tree].node_offset;
+        leafiter.clear(); // the sink may have thrown BlockStoreOOM mid-iteration
+        leafiter.setup_tree(at[tree]);
+        for (NodeId n = leafiter.next(); n != -1; n = leafiter.next()) {
+            size_t leaf = node_leaf_[node_offset + static_cast<size_t>(n)];
+            State child;
+            bool success = update_child(parent, tree, leaf, child);
+            child.box = sink.store_box(parent, constraints_begin(leaf),
+                                       constraints_end(leaf));
+            sink.push(std::move(child), success);
+        }
     }
 
     /**
-     * Child of the state last passed to prepare_expand. `leaf_id` is the
-     * leaf merged into `parent.next_tree`; only the features on its root
-     * path are refined.
+     * Scores of the child of `parent` whose box is the parent's box refined
+     * by leaf `leaf` (index into values_) of tree `tree` == parent.next_tree.
+     * That tree resolves to the leaf directly; only the others are advanced.
      */
-    bool update_scores(const AddTreeFp& at, const FlatBoxFp& /*prune_box*/,
-                       const State& parent, NodeId leaf_id, State& state) {
+    bool update_child(const State& parent, size_t tree, size_t leaf,
+                      State& state) {
         std::copy(parent.payload.begin, parent.payload.end, buf_.begin());
-        state.gscore = parent.gscore;
-        state.fscore = parent.fscore;
+        state.gscore = parent.gscore + values_[leaf];
+        state.fscore = parent.fscore + 1; // deeper solution first
+        buf_[tree] = RESOLVED;
 
-        const TreeFp& t = at[parent.next_tree];
-        refined_feats_.clear();
-        for (NodeId n = leaf_id; !t.is_root(n);) {
-            bool is_left = t.is_left_child(n);
-            n = t.parent(n);
-            const LtSplitFp& s = t.get_split(n);
-            auto ivals = s.get_intervals();
-            IntervalFp& d = child_flatbox_[s.feat_id];
-            d = d.intersect(is_left ? std::get<0>(ivals) : std::get<1>(ivals));
-            refined_feats_.push_back(s.feat_id);
+        // A leaf has at most one constraint per feature.
+        for (auto c = constraints_begin(leaf); c != constraints_end(leaf); ++c) {
+            IntervalFp& d = child_flatbox_[c->feat_id];
+            d = d.intersect(c->ival);
+            touch_refinement(c->feat_id, parent_flatbox_[c->feat_id], d);
         }
-        // Repeated features touch the same trees twice, which is harmless.
-        for (FeatId f : refined_feats_)
-            touch_refinement(f, parent_flatbox_[f], child_flatbox_[f]);
 
         bool success = true;
-        for (uint32_t tree : touched_trees_) {
-            touched_[tree] = 0;
-            if (success && buf_[tree] != RESOLVED)
-                success = advance(tree, child_flatbox_, state);
+        for (uint32_t t : touched_trees_) {
+            touched_[t] = 0;
+            if (success && buf_[t] != RESOLVED)
+                success = advance(t, child_flatbox_, state);
         }
         touched_trees_.clear();
-        for (FeatId f : refined_feats_)
-            child_flatbox_[f] = parent_flatbox_[f];
+        for (auto c = constraints_begin(leaf); c != constraints_end(leaf); ++c)
+            child_flatbox_[c->feat_id] = parent_flatbox_[c->feat_id];
 
         if (!success) {
             state.hscore = Limits<FloatT>::max;

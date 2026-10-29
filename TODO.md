@@ -92,8 +92,53 @@
   the parent state (more bookkeeping, worse worst case).
 - [ ] Open for `PointerOutputHeuristic`: `CountingOutputHeuristic`/
   `MultiOutputHeuristic` variants (the multi-output bound is a per-class
-  vector, needs a per-class leaf order), and enumerating the children of a
-  state from the pointer structure instead of with `LeafIter`.
+  vector, needs a per-class leaf order).
+- [x] State expansion is part of the heuristic interface: every heuristic
+  has an `expand(at, prune_box, parent, sink)` that generates the children
+  of a state, and `SearchImpl::ChildSink` stores their boxes and pushes them
+  (see `expand_from_box`, heuristics.hpp). Basic/Counting/Multi use
+  `expand_from_box` (LeafIter + `update_scores` from the box, as before).
+  `PointerOutputHeuristic::expand`: the expanded
+  tree resolves to the child's leaf directly instead of `advance` scanning
+  its sorted leaves for every child, and the child's box and flatbox are
+  refined with the leaf's precomputed per-feature constraints instead of its
+  root path (once instead of twice). The leaves are still found with a
+  `LeafIter`; a node-to-sorted-leaf table maps them to the pointer
+  structure. Same states in the same order as before (lockstep tests).
+
+  Measured (RF 500 trees depth 8, `bench_time_to_optimal.py`, 6 s timeout):
+  12-20% less time to OUT_OF_MEMORY at radius 0.02, 10-24% more steps per
+  6 s at radius 0.2; XGBoost depth 6: up to 21% more steps on the instances
+  at ~2 us/step.
+
+  Rejected: finding the children by scanning the expanded tree's sorted
+  leaves from its pointer. It tests every remaining leaf where the
+  `LeafIter` only visits overlapping subtrees, and was slower than before
+  for MIN at radius 0.2 (5-13% fewer steps).
+- [ ] Follow-ups that need the children in best-first order (sorted scan,
+  or sort the `LeafIter` result by leaf index): stop the enumeration once
+  `parent_open - v_k + v_j` is worse than `ignore_state_when_worse_than`
+  (also skips storing their boxes: the pointer heuristic calls
+  `sink.store_box` for every child, also for those that are then ignored), and partial expansion (re-queue the parent with
+  the expanded tree's pointer advanced; the pointer then excludes leaves
+  that still overlap the box). Best-first emission changes tie-breaking in
+  open, so `compare_lockstep` would need to tolerate ties.
+- [ ] Some XGBoost instances (depth 6, 500 trees, radius 0.1) run at
+  100-250 us/step with `MAX/MIN_POINTER_OUTPUT` (same before and after the
+  above). Instrumented, two independent costs:
+  - `pop_from_focal_`: 500-2100 open states visited per step, 55-215
+    us/step. `max_focal_size` bounds the size of the focal *frontier*, not
+    the number of states visited, so a step can walk more than
+    `max_focal_size` states. The band is `|open_score| * (1 - focal_eps)`,
+    scale dependent: with MIN outputs around 4, eps 0.8 gives a band of
+    about 0.8, which holds all of open. `max_focal_size = 10` brings these
+    steps down to 3-30 us.
+  - Expanding shallow states: 20-90 us per expansion when the parent has
+    100-180 unresolved trees (vs 2-4 us for deep states, 490+/500
+    resolved). Per child, 170-270 trees are touched (most already
+    resolved, 35-110 advanced), plus `finalize_state` and the payload copy
+    are O(T). Boosted trees reuse thresholds on the same few features, so
+    a refinement crosses nodes in most trees.
 - [x] `push_solution_` kept the solution list sorted by insertion sort, which
   is quadratic: focal search finds solutions in roughly improving order.
   Now sorted lazily (sorted prefix + merge on access).
