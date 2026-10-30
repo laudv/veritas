@@ -135,14 +135,10 @@ struct OutputStateOpenIsWorse {
         return cmp(a.open_score(), b.open_score());
     }
 
-    /** `open_score` made worse by `relaxation` >= 0. */
+    /** `open_score` made worse by `relaxation` >= 0: the worse of the two
+     * candidates, as in OrdLimit::worst. */
     FloatT relax_open_score(FloatT open_score, FloatT relaxation) const {
-        if constexpr (std::is_same_v<LessIsWorse, IsWorse>) {
-            return open_score - relaxation;
-        } else {
-            static_assert(std::is_same_v<GreaterIsWorse, IsWorse>);
-            return open_score + relaxation;
-        }
+        return std::min(open_score - relaxation, open_score + relaxation, cmp);
     }
 };
 
