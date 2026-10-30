@@ -230,6 +230,39 @@
   focal guarantee directly usable. This is a third mode between finding and
   verifying: good enough, with a certificate (it needs the bound, so it
   costs like verifying).
+- [ ] Better secondary (focal) score. Today: the number of resolved trees
+  (depth); Counting adds `1 + count(leaf) / num_solutions` per resolved tree
+  for leaves used in earlier solutions. Ties already go to the best bound
+  (focal visits open best-bound first and keeps the first of equal scores).
+  The score never affects the guarantee: any state in the band qualifies,
+  the score only picks one. It is computed once per state (stored in
+  `fscore`) and read per visit. The search knows only the ensemble and the
+  prune box, no "original input": a score may only use bounds, counts and
+  boxes. Two candidates, to compare against depth with `bench_find.py`:
+  - Learned error correction (Explicit Estimation Search style): score
+    `f - e * u`, with u the number of unresolved trees and e the average
+    bound lost per resolved tree, learned online (from parent vs child `f`
+    at each expansion, divided by the trees resolved, and from solutions).
+    O(1) per state, fits in `fscore`. Interpolates between best-first within
+    the band (e -> 0) and today's depth score (large e), with e learned per
+    instance instead of tuned. A single global average ignores that trees
+    lose different amounts of bound; a per-tree average costs O(T) memory
+    overall, not per state. (Estimating the unresolved trees by a statistic
+    of their reachable leaves instead, e.g. the mean, would bring back the
+    O(T*L) per-state cost the pointer heuristic removed.)
+  - Concrete probe (primal heuristic, as in branch-and-bound): evaluate the
+    ensemble at one point p in the state's box; the score is that
+    achievable value. Resolved trees' leaves contain the whole box, so this
+    equals g plus, per unresolved tree, the leaf containing p (O(depth) per
+    unresolved tree; incrementally only trees whose leaf for p changes). It
+    also yields a concrete point that is a real incumbent immediately (what
+    an adversarial query wants), before any state is fully resolved. Choice
+    of p: by default the middle of each feature's Fp rank range in the box
+    (always finite, also for unbounded intervals; the real value is a point
+    between the two thresholds of that rank), optionally a user-supplied
+    reference point projected onto the box (never required). Any p in the
+    box gives a valid achievable value; the choice only affects how good
+    the probe is. Could be computed for only some states to save cost.
 - [x] `push_solution_` kept the solution list sorted by insertion sort, which
   is quadratic: focal search finds solutions in roughly improving order.
   Now sorted lazily (sorted prefix + merge on access).
