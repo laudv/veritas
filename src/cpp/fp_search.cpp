@@ -454,11 +454,18 @@ private:
             oscore, config.focal_eps);
         size_t i_best = 0;
 
+        // `focal_` is the frontier of a best-first traversal of the states
+        // in `open_` that are better than `orelax`; the focal list is the
+        // set of visited states, at most `max_focal_size` of them. (The
+        // frontier grows by at most one per visit, so capping its size
+        // instead would not bound the number of visits.)
+        size_t num_visited = 0;
         focal_.clear();
         focal_.push_back(0);
         while (!focal_.empty()) {
             size_t i = pop_from_heap_(focal_, focal_cmp);
             const State& state = open_[i];
+            ++num_visited;
 
             // keep the old index if equal, earlier ones will have better
             // open_scores
@@ -467,7 +474,7 @@ private:
                 i_best = i;
             }
 
-            if (focal_.size() >= config.max_focal_size)
+            if (num_visited >= config.max_focal_size)
                 break;
 
             for (size_t child : {2*i+1, 2*i+2}) {
@@ -482,7 +489,7 @@ private:
             }
         }
 
-        //sum_focal_size_ += focal_size;
+        stats.num_focal_visits += num_visited;
 
         //std::cout << "BEST CHOICE " << i_best << ", focal_score "
         //    << open_[i_best].focal_score()

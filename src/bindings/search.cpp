@@ -41,6 +41,7 @@ void init_search(py::module &m) {
         .def_readonly("num_steps", &Statistics::num_steps)
         .def_readonly("num_states_ignored", &Statistics::num_states_ignored)
         .def_readonly("num_update_scores_fails", &Statistics::num_update_scores_fails)
+        .def_readonly("num_focal_visits", &Statistics::num_focal_visits)
         ; // Statistics
 
     py::class_<Config>(m, "Config")

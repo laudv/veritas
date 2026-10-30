@@ -825,6 +825,44 @@ int test_pointer_cutoff(const char *filename) {
     return result;
 }
 
+/**
+ * Config::max_focal_size bounds the number of states visited per step to
+ * build the focal list. With a wide band (low focal_eps) and a small cap,
+ * steps must visit at most, and some exactly, max_focal_size states.
+ */
+int test_focal_visits(const char *filename) {
+    std::cout << "\n\n===========================\n\n";
+    AddTree at = read_addtree(filename).make_singleclass(0);
+
+    int result = 1;
+    for (HeuristicType h : {HeuristicType::MAX_POINTER_OUTPUT,
+                            HeuristicType::MIN_POINTER_OUTPUT,
+                            HeuristicType::MAX_OUTPUT}) {
+        Config c(h);
+        c.focal_eps = 0.5;
+        c.max_focal_size = 50;
+        c.stop_when_optimal = false;
+        auto s = c.get_search(at, {});
+
+        size_t max_visits = 0, num_at_cap = 0, prev = 0;
+        StopReason r = StopReason::NONE;
+        for (size_t i = 0; i < 2000 && r == StopReason::NONE; ++i) {
+            r = s->step();
+            size_t visits = s->stats.num_focal_visits - prev;
+            prev = s->stats.num_focal_visits;
+            max_visits = std::max(max_visits, visits);
+            num_at_cap += visits == c.max_focal_size;
+        }
+        std::cout << "  " << s->stats.num_steps << " steps, "
+            << s->stats.num_focal_visits << " visits, max per step "
+            << max_visits << ", steps at cap " << num_at_cap << std::endl;
+        result = result && max_visits == c.max_focal_size && num_at_cap > 0;
+    }
+
+    std::cout << "test_focal_visits " << filename << " " << result << std::endl;
+    return result;
+}
+
 /** Only the pointer heuristics support Config::partial_expansion. */
 int test_partial_expansion_unsupported() {
     AddTree at = get_simple_addtree1();
@@ -973,6 +1011,8 @@ int main_search() {
         && test_pointer_cutoff("xgb-img-multiclass.json")
         && test_pointer_cutoff("rf-img-multiclass.json")
         && test_partial_expansion_unsupported()
+        && test_focal_visits("xgb-img-multiclass.json")
+        && test_focal_visits("rf-img-multiclass.json")
         ;
     return !result;
 }

@@ -69,9 +69,11 @@ struct Config {
     FloatT focal_eps = 0.8;
 
     /**
-     * Maximum size of of the focal list. The size of the list is limited by
+     * Maximum size of the focal list: the number of states visited per step
+     * to pick the next state to expand. The size of the list is limited by
      * this number and by the number of states that are at least as good as
-     * `focal_eps` compared to the current optimal.
+     * `focal_eps` compared to the current optimal. Counted in
+     * `stats.num_focal_visits`.
      */
     size_t max_focal_size = 1000;
 
@@ -148,6 +150,10 @@ struct Statistics {
     size_t num_steps = 0;
     size_t num_states_ignored = 0;
     size_t num_update_scores_fails = 0;
+
+    /** States visited in focal lists, summed over all steps (0 when the
+     * focal list is disabled, see Config::focal_eps). */
+    size_t num_focal_visits = 0;
 };
 
 enum class StopReason {
