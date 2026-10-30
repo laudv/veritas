@@ -153,7 +153,9 @@
   gain (the same states are generated, OUT_OF_MEMORY after 5.45M instead of
   3.63M steps), and one instance needs 26x the steps to the optimum: the
   residuals of shallow states keep loose bounds, and focal search rarely
-  picks them. Useful for best-first search only.
+  picks them. Useful for best-first search only, by these (proof-like)
+  measurements; re-measure with the find metrics of `bench_find.py` (see
+  below) before restricting it.
 - [x] (Retracted) The RF instances above (radius 0.02) that run
   OUT_OF_MEMORY with focal search (`focal_eps = 0.8`, 3.6M steps) but are
   proven optimal by best-first search in under 120 steps are not a band
@@ -197,13 +199,37 @@
   50-75 us). But plain best-first search (`focal_eps = 1`) proves the
   optimum 1.5-3x faster on all of these instances: they are not hard enough
   to show the benefit of focal search.
-- [ ] Find instances where best-first search does not find good solutions
-  early (deeper/larger ensembles, multiclass), to show whether focal search
-  (with either band) pays off; then revisit the defaults (`focal_eps = 0.8`,
-  `max_focal_size = 1000`) and robustness.py's `focal_eps = 0.2`.
+- [ ] Benchmark focal search for what it is for: *finding* a good-enough
+  concrete solution fast (e.g. an adversarial example: any solution that
+  crosses the threshold, or one within a tolerance of the optimum, as early
+  as possible), as opposed to *verifying* (the exact optimum, or that no
+  adversarial example exists), which needs the bound to come down and is
+  best-first search's job. The measurements above used proof-like metrics
+  (time to optimality, gap between best solution and bound) and so favoured
+  best-first search. `benchmarks/bench_find.py` measures, per setting, the
+  time to the first solution, to the first solution within a tolerance of
+  the true optimum (from a separate best-first run, not the bound), to the
+  first solution crossing a threshold (`pred + frac * (opt - pred)`, and the
+  sign flip for classifiers), and the loss of the best solution at the time
+  budget. Then revisit the defaults (`focal_eps = 0.8`,
+  `max_focal_size = 1000`) and robustness.py's `focal_eps = 0.2`, and
+  whether classifier searches should default to `focal_delta`.
+
+  First results (binary XGBoost classifier, 500 trees, radius 0.3, 6
+  instances, 5 s): best-first's first solution is the optimum, after
+  0.06-1.02 s. The band width sets the trade-off, not its form: wide bands
+  (`focal_eps` 0.8 at log-odds 15-23 is 3-5 wide, `focal_delta` 8) cross the
+  `frac = 0.5` threshold in 0.01-0.7 s (up to 10-60x faster on MIN, 1-4x on
+  MAX), but end 1-4.5 log-odds from the optimum; `focal_eps = 0.2` (12-18
+  wide) finds solutions in 5-26 ms that are 10-15 log-odds off and on MIN
+  never cross the threshold; `focal_delta` 2 or less behaves like
+  best-first. These instances are too easy for best-first to show much:
+  next, larger ensembles or radii where best-first takes much longer.
 - [ ] Optional stopping criterion: stop when the best solution is within the
   focal band (`focal_eps` or `focal_delta`) of the bound, which makes the
-  focal guarantee directly usable.
+  focal guarantee directly usable. This is a third mode between finding and
+  verifying: good enough, with a certificate (it needs the bound, so it
+  costs like verifying).
 - [x] `push_solution_` kept the solution list sorted by insertion sort, which
   is quadratic: focal search finds solutions in roughly improving order.
   Now sorted lazily (sorted prefix + merge on access).
