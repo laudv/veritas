@@ -433,7 +433,7 @@ private:
     // PAMI-4, no. 4, pp. 392-399, July 1982, doi:
     // 10.1109/TPAMI.1982.4767270.
     State pop_from_focal_() {
-        if (config.focal_eps == 1.0)
+        if (config.focal_delta == 0.0 && config.focal_eps == 1.0)
             return pop_from_open_();
         if (config.max_focal_size <= 1)
             return pop_from_open_();
@@ -450,8 +450,11 @@ private:
         };
 
         FloatT oscore = open_.front().open_score();
+        FloatT relaxation = config.focal_delta > 0.0
+            ? config.focal_delta
+            : std::abs(oscore) * (1.0 - config.focal_eps);
         FloatT orelax = heuristic->open_isworse.relax_open_score(
-            oscore, config.focal_eps);
+            oscore, relaxation);
         size_t i_best = 0;
 
         // `focal_` is the frontier of a best-first traversal of the states
@@ -729,6 +732,8 @@ Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box
         std::cout << config.max_memory << " vs " << store_.get_mem_size() << std::endl;
         throw std::runtime_error("max_memory too low");
     }
+    if (!(config.focal_delta >= 0.0))
+        throw std::runtime_error("focal_delta must be >= 0");
 
     fpmap_.add(at_);
     fpmap_.add(prune_box);

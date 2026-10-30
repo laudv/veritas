@@ -63,10 +63,27 @@ struct Config {
     HeuristicType heuristic;
 
     /**
-     * Discount factor of state score h in order to qualify for the focal
-     * list.
+     * Relative slack of the focal list: the states whose bound is within
+     * `|b| * (1 - focal_eps)` of the best bound `b` qualify. 1 disables the
+     * focal list (unless `focal_delta` is set). A relative slack needs an
+     * output with a meaningful zero, such as a regression output; see
+     * `focal_delta` otherwise.
      */
     FloatT focal_eps = 0.8;
+
+    /**
+     * Additive slack of the focal list, in output units: when > 0, the
+     * states whose bound is within `focal_delta` of the best bound qualify,
+     * and `focal_eps` is not used. Until the optimal solution is found,
+     * every solution found is within `focal_delta` of it.
+     *
+     * Use this for outputs without a meaningful zero, such as the log-odds
+     * of a classifier: a multiplicative tolerance `r` on the odds is an
+     * additive slack `ln(r)` on the log-odds. For the multiclass heuristics,
+     * whose output is a difference of two class logits, it is a tolerance
+     * `r` on the ratio of the two class probabilities.
+     */
+    FloatT focal_delta = 0.0;
 
     /**
      * Maximum size of the focal list: the number of states visited per step

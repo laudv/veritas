@@ -154,26 +154,56 @@
   3.63M steps), and one instance needs 26x the steps to the optimum: the
   residuals of shallow states keep loose bounds, and focal search rarely
   picks them. Useful for best-first search only.
-- [ ] The RF instances above (radius 0.02) that run OUT_OF_MEMORY with focal
-  search (`focal_eps = 0.8`, 3.6M steps) are solved by best-first search
-  (`focal_eps = 1`) in under 120 steps. Same cause as the scale-dependent
-  focal band below: outputs around 5000 make the band about 1000 wide.
+- [x] (Retracted) The RF instances above (radius 0.02) that run
+  OUT_OF_MEMORY with focal search (`focal_eps = 0.8`, 3.6M steps) but are
+  proven optimal by best-first search in under 120 steps are not a band
+  problem: the benchmark asked for an optimality proof, while focal search
+  had found solutions within 1.5-3.2% of the bound (it allows 20%). A band
+  relative to the bound is the right target for regression outputs with a
+  meaningful zero. Benchmark focal search by the gap over time, not by the
+  time to a proof.
 - [ ] Some XGBoost instances (depth 6, 500 trees, radius 0.1) run at
   100-250 us/step with `MAX/MIN_POINTER_OUTPUT` (same before and after the
   above). Instrumented, two independent costs:
   - `pop_from_focal_`: 500-2100 open states visited per step, 55-215
-    us/step. `max_focal_size` bounds the size of the focal *frontier*, not
-    the number of states visited, so a step can walk more than
-    `max_focal_size` states. The band is `|open_score| * (1 - focal_eps)`,
-    scale dependent: with MIN outputs around 4, eps 0.8 gives a band of
-    about 0.8, which holds all of open. `max_focal_size = 10` brings these
-    steps down to 3-30 us.
+    us/step. Fixed: `max_focal_size` bounded the focal *frontier*, which
+    grows by at most one per visit, so the cap triggered only after at
+    least `max_focal_size` visits, or never (walking the whole band). It now
+    bounds the visits (`stats.num_focal_visits`, `test_focal_visits`):
+    158 -> 71 us/step on the worst instance; anytime gaps unchanged. With
+    the default 1000, a wide band still costs ~1000 visits per step;
+    `max_focal_size = 10` brings these steps down to 3-30 us.
   - Expanding shallow states: 20-90 us per expansion when the parent has
     100-180 unresolved trees (vs 2-4 us for deep states, 490+/500
     resolved). Per child, 170-270 trees are touched (most already
     resolved, 35-110 advanced), plus `finalize_state` and the payload copy
     are O(T). Boosted trees reuse thresholds on the same few features, so
     a refinement crosses nodes in most trees.
+- [x] Additive focal band, `Config::focal_delta` (`test_focal_delta`). The
+  relative band `|b| * (1 - focal_eps)` needs an output with a meaningful
+  zero; classifier log-odds and multiclass logit differences have none (the
+  band collapses near 0 and means different things at different logits). A
+  multiplicative tolerance r on the odds is an additive slack ln(r) on the
+  log-odds, so `focal_delta = ln(r)` keeps the "relative" intent. Until the
+  optimum is found, every solution is within `focal_delta` of it.
+
+  Measured (binary XGBoost classifier, 500 trees depth 6, max/min log-odds
+  in a box, radius 0.1 and 0.3, 6 instances each): relative bands
+  (`focal_eps` 0.8, and 0.2 as in robustness.py) never get within ln 2 of
+  the bound in 5-8 s on most instances, and eps 0.2 finds poor solutions
+  (e.g. 1.67 vs optimum 3.97). `focal_delta = ln 2` gets within ln 2 on
+  all, finds the optimal solution, but its bound stalls; `ln 1.2` proves
+  optimality on all (with `max_focal_size = 50`; at 1000, steps cost
+  50-75 us). But plain best-first search (`focal_eps = 1`) proves the
+  optimum 1.5-3x faster on all of these instances: they are not hard enough
+  to show the benefit of focal search.
+- [ ] Find instances where best-first search does not find good solutions
+  early (deeper/larger ensembles, multiclass), to show whether focal search
+  (with either band) pays off; then revisit the defaults (`focal_eps = 0.8`,
+  `max_focal_size = 1000`) and robustness.py's `focal_eps = 0.2`.
+- [ ] Optional stopping criterion: stop when the best solution is within the
+  focal band (`focal_eps` or `focal_delta`) of the bound, which makes the
+  focal guarantee directly usable.
 - [x] `push_solution_` kept the solution list sorted by insertion sort, which
   is quadratic: focal search finds solutions in roughly improving order.
   Now sorted lazily (sorted prefix + merge on access).

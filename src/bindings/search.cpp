@@ -48,6 +48,7 @@ void init_search(py::module &m) {
         .def(py::init<HeuristicType>())
         .def_readwrite("max_memory", &Config::max_memory)
         .def_readwrite("focal_eps", &Config::focal_eps)
+        .def_readwrite("focal_delta", &Config::focal_delta)
         .def_readwrite("max_focal_size", &Config::max_focal_size)
         .def_readwrite("partial_expansion", &Config::partial_expansion)
         .def_readwrite("stop_when_num_solutions_exceeds",

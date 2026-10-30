@@ -863,6 +863,69 @@ int test_focal_visits(const char *filename) {
     return result;
 }
 
+/**
+ * Config::focal_delta: an additive band. A state is popped only if its bound
+ * is within focal_delta of the best bound, which is at least as good as the
+ * optimum, so the first solution found is within focal_delta of the optimum.
+ * The deltas are fractions of the gap between the root bound and the optimum
+ * (or of 1% of the optimum when the root bound is exact), so that the band is
+ * active but excludes part of open.
+ */
+int test_focal_delta(const char *filename) {
+    std::cout << "\n\n===========================\n\n";
+    AddTree at = read_addtree(filename).make_singleclass(0);
+
+    int result = 1;
+    for (HeuristicType h : {HeuristicType::MAX_POINTER_OUTPUT,
+                            HeuristicType::MIN_POINTER_OUTPUT,
+                            HeuristicType::MAX_OUTPUT}) {
+        bool is_max = h != HeuristicType::MIN_POINTER_OUTPUT;
+
+        Config best_first(h);
+        best_first.focal_eps = 1.0;
+        auto s = best_first.get_search(at, {});
+        FloatT root = s->current_bounds().top_of_open;
+        run_until_stop(*s);
+        if (!s->is_optimal())
+            throw std::runtime_error("test_focal_delta: no optimum");
+        FloatT opt = s->get_solution(0).output;
+        result = result && s->stats.num_focal_visits == 0;
+        FloatT gap = root != opt ? std::abs(root - opt) : 0.01 * std::abs(opt);
+
+        for (FloatT frac : {0.1, 0.5, 2.0}) {
+            Config c(h);
+            c.focal_eps = 0.5; // not used when focal_delta > 0
+            c.focal_delta = frac * gap;
+            c.stop_when_optimal = false;
+            auto f = c.get_search(at, {});
+            while (f->num_solutions() == 0
+                    && f->step() == StopReason::NONE) {}
+            FloatT first = f->get_solution(0).output;
+            FloatT loss = is_max ? opt - first : first - opt;
+            bool ok = loss <= c.focal_delta + 1e-9
+                && f->stats.num_focal_visits > f->stats.num_steps;
+            std::cout << "  delta " << c.focal_delta << ": first solution "
+                << first << " (optimum " << opt << ", root " << root
+                << ") after " << f->stats.num_steps << " steps, "
+                << f->stats.num_focal_visits << " visits " << ok << std::endl;
+            result = result && ok;
+        }
+    }
+
+    Config c(HeuristicType::MAX_OUTPUT);
+    c.focal_delta = -1.0;
+    bool thrown = false;
+    try {
+        c.get_search(at, {});
+    } catch (const std::runtime_error&) {
+        thrown = true;
+    }
+    result = result && thrown;
+
+    std::cout << "test_focal_delta " << filename << " " << result << std::endl;
+    return result;
+}
+
 /** Only the pointer heuristics support Config::partial_expansion. */
 int test_partial_expansion_unsupported() {
     AddTree at = get_simple_addtree1();
@@ -1013,6 +1076,8 @@ int main_search() {
         && test_partial_expansion_unsupported()
         && test_focal_visits("xgb-img-multiclass.json")
         && test_focal_visits("rf-img-multiclass.json")
+        && test_focal_delta("xgb-img-multiclass.json")
+        && test_focal_delta("rf-img-multiclass.json")
         ;
     return !result;
 }

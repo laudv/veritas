@@ -135,8 +135,8 @@ struct OutputStateOpenIsWorse {
         return cmp(a.open_score(), b.open_score());
     }
 
-    FloatT relax_open_score(FloatT open_score, FloatT eps) const {
-        FloatT relaxation = std::abs(open_score) * (1.0 - eps);
+    /** `open_score` made worse by `relaxation` >= 0. */
+    FloatT relax_open_score(FloatT open_score, FloatT relaxation) const {
         if constexpr (std::is_same_v<LessIsWorse, IsWorse>) {
             return open_score - relaxation;
         } else {
