@@ -306,14 +306,15 @@ not in the state representation.
   `update_scores` call -- no changes needed on the main-ensemble side.
   An empty resulting interval means the state is infeasible (discard, same
   path as the existing `is_valid_state()`/`hscore == inf` check).
-- [ ] Fix `is_solution_()`: a state must not be accepted as solved based on
-  main-ensemble resolution (`next_tree == -1`) alone. The FE bound used for
-  pruning is an admissible over-approximation (same as `hscore`) and is
-  only exact once every FE-ensemble tree is resolved to a single reachable
-  leaf. Without this, the search can emit "solutions" whose engineered
-  feature value is only loosely (not actually) realizable -- the
-  "uninformative solution" failure mode. Require FE-ensemble resolution (or
-  bound collapse into the stated interval) before accepting a solution.
+- [ ] Fix the heuristic's `is_solution()`: a state must not be accepted as
+  solved based on main-ensemble resolution (`next_tree == -1`) alone. The
+  FE bound used for pruning is an admissible over-approximation (same as
+  `hscore`) and is only exact once every FE-ensemble tree is resolved to a
+  single reachable leaf. Without this, the search can emit "solutions"
+  whose engineered feature value is only loosely (not actually) realizable
+  -- the "uninformative solution" failure mode. Require FE-ensemble
+  resolution (or bound collapse into the stated interval) before accepting
+  a solution.
 - [ ] Design the branching signal for actively choosing to expand an FE
   tree as `next_tree` (as opposed to only lazily resolving it at
   solution-acceptance time): only worth a step if the FE ensemble's
@@ -332,7 +333,7 @@ not in the state representation.
   above), so this and the incremental-bound-maintenance fix are linked, not
   independent.
 - [ ] Scope the first prototype narrowly: single FE ensemble, box
-  refinement + `is_solution_` fix only, no active branching (Tier 2) yet --
+  refinement + `is_solution()` fix only, no active branching (Tier 2) yet --
   validate the mechanism end to end before tackling the branching-signal
   design above.
 - [ ] Revisit CASE2 (constraint-encoding supporting ensembles) once CASE1

@@ -235,17 +235,13 @@ private:
     }
 
     void init_() {
+        heuristic->prepare(atfp_);
         State initial_state;
-        bool success = heuristic->update_scores(atfp_, prune_box_,
-                                               initial_state);
+        bool success = heuristic->score_root(atfp_, prune_box_,
+                                             initial_state);
         if (success)
             store_payload_(initial_state);
         push_to_open_if_valid_(std::move(initial_state), success);
-    }
-
-    bool is_solution_(const State& state) {
-        // there is no more tree to add
-        return state.next_tree == -1;
     }
 
     StopReason step_() {
@@ -259,7 +255,7 @@ private:
 
         State state = pop_from_focal_();
 
-        if (is_solution_(state)) {
+        if (heuristic->is_solution(state)) {
             push_solution_(std::move(state));
 
         } else {
@@ -402,10 +398,10 @@ private:
     }
 
     /**
-     * False (and counted in `stats`) if `state` is not pushed to open. A
-     * failed update_scores may leave the state invalid (e.g. an empty child
-     * of a partially expanded state, see PointerOutputHeuristic), so it is
-     * checked first.
+     * False if `state` is not pushed to open; counted in `stats` unless the
+     * state is invalid. A failed scoring may leave the state invalid (e.g.
+     * an empty child of a partially expanded state, see
+     * PointerOutputHeuristic), so it is checked first.
      */
     bool keep_state_(const State& state, bool update_score_success) {
         if (!update_score_success) {
