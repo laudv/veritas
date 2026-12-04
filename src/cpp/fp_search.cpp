@@ -307,6 +307,25 @@ private:
         push_to_open_if_valid_(std::move(new_state), success);
     }
 
+    // The (non-fixed-point) interval of `feat_id` in `box`, within the prune box
+    Interval float_interval_(const BoxRefFp& box, FeatId feat_id) const {
+        IntervalFp ival = box.get(feat_id);
+        if (static_cast<size_t>(feat_id) < prune_box_.size())
+            ival = ival.intersect(prune_box_[feat_id]);
+        return fpmap_.itransform(feat_id, ival);
+    }
+
+    bool satisfies_difference_constraints_(const BoxRefFp& box) const {
+        for (auto&& [feat_a, feat_b, diff] : config.difference_constraints) {
+            Interval a = float_interval_(box, feat_a);
+            Interval b = float_interval_(box, feat_b);
+            // x[a] - x[b] ranges over (a.lo - b.hi, a.hi - b.lo)
+            if (a.lo - b.hi >= diff.hi || a.hi - b.lo <= diff.lo)
+                return false;
+        }
+        return true;
+    }
+
     State pop_from_open_() {
         return pop_from_heap_(open_, heuristic->open_isworse);
     }
@@ -323,6 +342,8 @@ private:
         } else if (heuristic->open_isworse(
                    state.open_score(),
                    config.ignore_state_when_worse_than)) {
+            ++stats.num_states_ignored;
+        } else if (!satisfies_difference_constraints_(state.box)) {
             ++stats.num_states_ignored;
         } else {
             push_to_open_(std::move(state));

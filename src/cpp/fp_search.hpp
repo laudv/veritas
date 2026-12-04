@@ -21,6 +21,7 @@
 
 #include <chrono>
 #include <memory>
+#include <tuple>
 #include <iostream>
 
 namespace veritas {
@@ -114,8 +115,21 @@ struct Config {
      */
     FloatT multi_ignore_state_when_class0_worse_than;
 
+    /**
+     * Constraints of the form `x[feat_a] - x[feat_b] in diff`. Search states
+     * for which no such pair (x[feat_a], x[feat_b]) exists are ignored.
+     *
+     * Counted in `stats.num_states_ignored`
+     */
+    std::vector<std::tuple<FeatId, FeatId, Interval>> difference_constraints;
+
     /** Constructor */
     Config(HeuristicType h);
+
+    /** Require `x[feat_a] - x[feat_b]` to lie in `diff`. */
+    void add_difference_constraint(FeatId feat_a, FeatId feat_b, Interval diff) {
+        difference_constraints.emplace_back(feat_a, feat_b, diff);
+    }
 
     /**
      * Get a Search instance from this configuration using the configured
