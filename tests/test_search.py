@@ -81,6 +81,32 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(solutions[2].box()[0], Interval(1, 2))
         self.assertEqual(solutions[3].box()[0], Interval.from_hi(1))
 
+    def test_difference_constraint(self):
+        # at(x) = [x0 < 2] - [x1 < 2]
+        at = AddTree(1, AddTreeType.REGR)
+        for feat_id, value in ((0, 1.0), (1, -1.0)):
+            t = at.add_tree()
+            t.split(t.root(), feat_id, 2.0)
+            t.set_leaf_value(t.left(t.root()), 0, value)
+            t.set_leaf_value(t.right(t.root()), 0, 0.0)
+
+        def search_with(diff, prune_box={}):
+            config = Config(HeuristicType.MAX_OUTPUT)
+            if diff is not None:
+                config.add_difference_constraint(0, 1, diff)
+            search = config.get_search(at, prune_box)
+            while search.steps(100) == StopReason.NONE:
+                pass
+            return search
+
+        self.assertEqual(search_with(None).get_solution(0).output, 1.0)
+        self.assertEqual(search_with(Interval.from_hi(0.0)).get_solution(0).output, 1.0)  # x0 < x1
+        self.assertEqual(search_with(Interval.from_lo(0.0)).get_solution(0).output, 0.0)  # x0 >= x1
+
+        # x0 < 1 and x1 >= 10 cannot satisfy x0 - x1 >= 5
+        prune_box = {0: Interval.from_hi(1.0), 1: Interval.from_lo(10.0)}
+        self.assertEqual(search_with(Interval.from_lo(5.0), prune_box).num_solutions(), 0)
+
     def test_img1_max(self):
         img, X, y, _, _ = get_img_data()
 

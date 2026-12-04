@@ -57,6 +57,8 @@ void init_search(py::module &m) {
                        &Config::stop_when_atleast_bound_better_than)
         .def_readwrite("multi_ignore_state_when_class0_worse_than",
                        &Config::multi_ignore_state_when_class0_worse_than)
+        .def("add_difference_constraint", &Config::add_difference_constraint,
+             py::arg("feat_a"), py::arg("feat_b"), py::arg("diff"))
         .def("get_search", [](const Config &conf, const AddTree &at,
                               const py::object &pybox) {
             auto buf = tobox(pybox);
