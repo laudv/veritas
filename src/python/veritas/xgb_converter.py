@@ -165,10 +165,14 @@ def convert_xgb_json_tree(at, tree_json, clazz, version, handle_missing=False, n
     leafvals = tree_json["base_weights"]
     default_lefts = tree_json.get("default_left", [])
 
-    # versions <2 put even leaf values into tree_json['split_conditions']
-    # (?) what is in tree_json['base_weights'] then?
+    # Scalar leaves: use split_conditions, which holds the leaf values scaled
+    # by the learning rate. With tree_method="exact", base_weights holds the
+    # unscaled weight (issue #17). Versions <2 also store leaf values there.
     # https://github.com/dmlc/xgboost/blob/4de866211d5bba706f6b94d1ba4a102fe885c1b9/demo/json-model/json_parser.py#L132
-    if version < 2:
+    # Vector leaves (size_leaf_vector > 1, multi_output_tree, hist only):
+    # split_conditions has one entry per node, so the leaf vectors are only in
+    # base_weights, which is scaled for hist.
+    if version < 2 or slv == 1:
         leafvals = thresholds
 
     if handle_missing:
