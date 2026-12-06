@@ -409,19 +409,64 @@ class TestXgbConverters(unittest.TestCase):
 
             self.assertEqual(not conversion_error, veritas.test_conversion(at, X, xgb_pred, silent=False))
 
-
     @unittest.skipIf(xgb is None or int(xgb.__version__.split(".")[0]) < 2, "needs xgboost>=2")
     def test_xgb_exact_learning_rate_issue17(self):
         # With tree_method="exact", `base_weights` holds the raw leaf weight;
         # only `split_conditions` holds the learning-rate-scaled value.
         X = np.array([[0], [1]] * 20, dtype=np.float32)
         y = np.array([0.0, 1.0] * 20)
-        model = xgb.XGBRegressor(
-            tree_method="exact", n_estimators=1, max_depth=1, learning_rate=0.3, base_score=0.5
-        ).fit(X, y)
+        model = xgb.XGBRegressor(tree_method="exact", n_estimators=1, max_depth=1, learning_rate=0.3, base_score=0.5).fit(X, y)
 
         at = veritas.get_addtree(model, silent=True)
         np.testing.assert_allclose(at.predict(X).ravel(), model.predict(X), rtol=1e-5, atol=1e-5)
+
+    @unittest.skipIf(xgb is None or int(xgb.__version__.split(".")[0]) < 2, "needs xgboost>=2")
+    def test_xgb_tree_methods_learning_rate_issue17(self):
+        # Leaf values must include the learning rate for every tree_method, task
+        # type, and with/without missing-value handling. With tree_method="exact",
+        # `base_weights` is unscaled; vector-leaf trees (multi_output_tree, hist
+        # only) have leaf values only in `base_weights`.
+        rng = np.random.default_rng(1)
+        X = rng.random((300, 4)).astype(np.float32)
+        X_missing = X.copy()
+        X_missing[rng.random(X.shape) < 0.2] = np.nan
+
+        tasks = {
+            "regression": (xgb.XGBRegressor, {}, X[:, 0] + X[:, 1] ** 2),
+            "binary": (xgb.XGBClassifier, {}, (X[:, 0] > X[:, 1]).astype(int)),
+            "multiclass": (xgb.XGBClassifier, {}, (X[:, 0] * 3).astype(int)),
+            "multitarget_one_output_per_tree": (
+                xgb.XGBRegressor,
+                {"multi_strategy": "one_output_per_tree"},
+                np.stack([X[:, 0], X[:, 2]], axis=1),
+            ),
+        }
+
+        for task, (cls, kwargs, y) in tasks.items():
+            for tree_method in ["exact", "hist", "approx"]:
+                for handle_missing in [False, True]:
+                    with self.subTest(task=task, tree_method=tree_method, handle_missing=handle_missing):
+                        Xfit = X_missing if handle_missing else X
+                        model = cls(
+                            tree_method=tree_method,
+                            n_estimators=10,
+                            max_depth=4,
+                            learning_rate=0.3,
+                            random_state=42,
+                            **kwargs,
+                        ).fit(Xfit, y)
+                        # at.predict applies the sigmoid/softmax, so compare classifiers on probabilities
+                        if task == "binary":
+                            ypred_model = model.predict_proba(Xfit)[:, 1]
+                        elif task == "multiclass":
+                            ypred_model = model.predict_proba(Xfit)
+                        else:
+                            ypred_model = model.predict(Xfit, output_margin=True)
+
+                        at = veritas.get_addtree(model, handle_missing=handle_missing, silent=True)
+                        Xat = veritas.transform_data_for_missing(Xfit) if handle_missing else Xfit
+
+                        self.assertTrue(veritas.test_conversion(at, Xat, ypred_model, single_rel_tol=1e-4))
 
 
 @pytest.mark.sklearn
