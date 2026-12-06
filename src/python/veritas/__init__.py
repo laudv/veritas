@@ -17,6 +17,7 @@ from .veritas_core import (
     Bounds,
     Config,
     FeatMap,
+    FeatureEnsemble,
     HeuristicType,
     Interval,
     IntervalPair,

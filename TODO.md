@@ -286,17 +286,25 @@ layer already generalizes to multiple ensembles for free (boxes are
 per-feature-id, ensemble-agnostic); the real work is in bound propagation,
 not in the state representation.
 
-- [ ] Extend `FpMap` construction to pool split thresholds from a
+Prototype implemented (feature_ensembles.hpp, tests/test_feature_ensembles.py):
+several FE ensembles, which may read each other's features (a DAG), with every
+heuristic, including the pointer heuristics with partial expansion. Python:
+`Config.get_search(at, prune_box, feature_ensembles=[FeatureEnsemble(at_i,
+feat_id_i)])`. Correct against a brute force on random models and on a BMI
+example, where the search without the BMI ensemble answers with people whose
+BMI does not match their height and weight.
+
+- [x] Extend `FpMap` construction to pool split thresholds from a
   feature-engineering (FE) ensemble in addition to the main `AddTree` +
   prune box, so the FE ensemble's splits and the main ensemble's splits on
   the engineered feature share one consistent rank space.
-- [ ] Add a bound computation for the FE ensemble reusing the existing
+- [x] Add a bound computation for the FE ensemble reusing the existing
   per-tree best/worst-reachable-leaf machinery (`OutputHeuristic`'s
   `LeafIter`-based scan in heuristics.hpp), but computing both directions
   (min and max achievable output) rather than one, and *not* accumulating
   into `gscore`/`hscore` -- it only produces a bound on the engineered
   feature's own box dimension.
-- [ ] Change the FE-ensemble bound from a pass/fail validity check into an
+- [x] Change the FE-ensemble bound from a pass/fail validity check into an
   actual `refine_box`-style intersection with the box's current interval
   for the engineered feature. This is the key mechanism: because
   main-ensemble reachable-leaf computation reads box intervals blindly
@@ -306,7 +314,7 @@ not in the state representation.
   `update_scores` call -- no changes needed on the main-ensemble side.
   An empty resulting interval means the state is infeasible (discard, same
   path as the existing `is_valid_state()`/`hscore == inf` check).
-- [ ] Fix the heuristic's `is_solution()`: a state must not be accepted as
+- [x] Fix the heuristic's `is_solution()`: a state must not be accepted as
   solved based on main-ensemble resolution (`next_tree == -1`) alone. The
   FE bound used for pruning is an admissible over-approximation (same as
   `hscore`) and is only exact once every FE-ensemble tree is resolved to a
@@ -314,7 +322,10 @@ not in the state representation.
   whose engineered feature value is only loosely (not actually) realizable
   -- the "uninformative solution" failure mode. Require FE-ensemble
   resolution (or bound collapse into the stated interval) before accepting
-  a solution.
+  a solution. Done through `next_tree`: a state whose main trees are
+  resolved but whose box is not realizable gets an FE tree as `next_tree`
+  (FeatureEnsembles::branch_tree), so `is_solution()` stays
+  `next_tree == -1`.
 - [ ] Design the branching signal for actively choosing to expand an FE
   tree as `next_tree` (as opposed to only lazily resolving it at
   solution-acceptance time): only worth a step if the FE ensemble's
@@ -324,18 +335,27 @@ not in the state representation.
   reachable-leaf set. Work out how to compute "relevant thresholds" per
   engineered feature cheaply and fold this into the existing `next_tree`
   candidate scoring (`best_of_best` in `OutputHeuristic::update_scores`).
-- [ ] Add a dependency-based dirty-check: only recompute an FE ensemble's
+- [x] Add a dependency-based dirty-check: only recompute an FE ensemble's
   bound for a new state when the refinement that created it actually
   touched a basis feature that ensemble reads (or the engineered feature
   itself); skip recomputation otherwise. Needed to keep this affordable --
   every additional ensemble considered this way adds directly to the
   existing O(T*L) `update_scores` bottleneck (see Performance section
   above), so this and the incremental-bound-maintenance fix are linked, not
-  independent.
-- [ ] Scope the first prototype narrowly: single FE ensemble, box
+  independent. Coarse version done: per changed feature, not per crossed
+  threshold.
+- [x] Scope the first prototype narrowly: single FE ensemble, box
   refinement + `is_solution()` fix only, no active branching (Tier 2) yet --
   validate the mechanism end to end before tackling the branching-signal
   design above.
+- [ ] Incremental FE bounds: `FeatureEnsembles::bound` scans the reachable
+  leaves of every tree of a dirty ensemble, and `branch_tree` scans all FE
+  ensembles for every child whose main trees are all resolved. Pointer-style
+  sorted min/max leaf pointers per FE tree would make this incremental; this
+  is the next bottleneck with the pointer heuristic once FE ensembles are
+  large.
+- [ ] Not tested with the multiclass heuristics (they share
+  `expand_from_box` and `fe_next_tree` with the tested ones).
 - [ ] Revisit CASE2 (constraint-encoding supporting ensembles) once CASE1
   lands -- expected to differ mainly in what "resolved" means (predicate
   satisfaction vs. bound realizability) and in solution semantics (gating

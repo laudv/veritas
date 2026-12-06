@@ -18,6 +18,7 @@
 #include "box.hpp"
 #include "fp.hpp"
 #include "addtree.hpp"
+#include "feature_ensembles.hpp"
 
 #include <chrono>
 #include <memory>
@@ -156,6 +157,15 @@ struct Config {
                                        const FlatBox& prune_box) const;
 
     /**
+     * Get a Search that optimizes `at(x, E_1(x), ...)`, where feature
+     * `fes[i].feat_id` is `fes[i].at.eval(x)`, see feature_ensembles.hpp.
+     * The prune box may constrain the engineered features.
+     */
+    std::shared_ptr<Search> get_search(
+        const AddTree& at, const FlatBox& prune_box,
+        const std::vector<FeatureEnsemble>& fes) const;
+
+    /**
      * Reuse the heuristic of the given Search. Use this with the counting
      * heuristics to keep the counts between runs.
      */
@@ -171,6 +181,10 @@ struct Statistics {
     /** States visited in focal lists, summed over all steps (0 when the
      * focal list is disabled, see Config::focal_eps). */
     size_t num_focal_visits = 0;
+
+    /** States dropped because the bound of a feature-engineering ensemble
+     * emptied the interval of its feature (see FeatureEnsembles). */
+    size_t num_fe_infeasible = 0;
 };
 
 enum class StopReason {
@@ -244,7 +258,13 @@ protected:
     BlockStore<IntervalPairFp> store_;
     FlatBoxFp prune_box_;
 
-    Search(const Config& config, const AddTree& at, const FlatBox& prune_box);
+    /** The feature-engineering ensembles, empty if there are none. */
+    FeatureEnsembles fes_;
+    /** The FE bounds empty the prune box: the search has no root. */
+    bool prune_box_infeasible_;
+
+    Search(const Config& config, const AddTree& at, const FlatBox& prune_box,
+           const std::vector<FeatureEnsemble>& fes);
 
 public:
     virtual ~Search() { /* required, otherwise pybind11 memory leak */ }

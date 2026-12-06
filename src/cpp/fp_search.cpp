@@ -97,8 +97,9 @@ public:
     std::shared_ptr<Heuristic> heuristic;
 
     SearchImpl(const Config& config, std::shared_ptr<Heuristic> h,
-            const AddTree& at, const FlatBox& prune_box)
-        : Search(config, at, prune_box)
+            const AddTree& at, const FlatBox& prune_box,
+            const std::vector<FeatureEnsemble>& fes)
+        : Search(config, at, prune_box, fes)
         , payload_store_{HAS_PAYLOAD ? config.memory_min_block_size : 0}
         , open_{}
         , focal_{}
@@ -236,8 +237,12 @@ private:
 
     void init_() {
         heuristic->prepare(atfp_);
+        if (prune_box_infeasible_) {
+            ++stats.num_fe_infeasible;
+            return;
+        }
         State initial_state;
-        bool success = heuristic->score_root(atfp_, prune_box_,
+        bool success = heuristic->score_root(atfp_, fes_, prune_box_,
                                              initial_state);
         if (success)
             store_payload_(initial_state);
@@ -314,7 +319,7 @@ private:
         //          << ", m=" << (get_used_memory()/1024.0/1024.0) << "mb"
         //          << std::endl;
         ChildSink sink{*this};
-        heuristic->expand(atfp_, prune_box_, state, sink);
+        heuristic->expand(atfp_, fes_, prune_box_, state, sink);
     }
 
     /**
@@ -373,6 +378,12 @@ private:
          */
         auto *payload_data(const State& state) {
             return search.payload_store_.mutable_data(state.payload);
+        }
+
+        /** Count a child that the heuristic dropped because an FE bound
+         * emptied its box (see FeatureEnsembles::propagate). */
+        void infeasible() {
+            ++search.stats.num_fe_infeasible;
         }
 
         /**
@@ -688,11 +699,18 @@ Config::Config(HeuristicType h)
 
 std::shared_ptr<Search>
 Config::get_search(const AddTree& at, const FlatBox& prune_box) const {
-    return visit_heuristic(heuristic, [this, &at, &prune_box](auto tag)
+    return get_search(at, prune_box, {});
+}
+
+std::shared_ptr<Search>
+Config::get_search(const AddTree& at, const FlatBox& prune_box,
+                   const std::vector<FeatureEnsemble>& fes) const {
+    return visit_heuristic(heuristic, [this, &at, &prune_box, &fes](auto tag)
             -> std::shared_ptr<Search> {
         using H = typename decltype(tag)::type;
         auto h = H::create(*this, at);
-        return std::make_shared<SearchImpl<H>>(*this, std::move(h), at, prune_box);
+        return std::make_shared<SearchImpl<H>>(*this, std::move(h), at,
+                                               prune_box, fes);
     }, &at);
 }
 
@@ -709,12 +727,14 @@ Config::reuse_heuristic(const Search& search, const FlatBox& prune_box) const {
         using H = typename decltype(tag)::type;
         const auto& s = dynamic_cast<const SearchImpl<H>&>(search);
         return std::make_shared<SearchImpl<H>>(
-            *this, s.heuristic, s.get_addtree(), prune_box);
+            *this, s.heuristic, s.get_addtree(), prune_box,
+            std::vector<FeatureEnsemble>{});
     });
 }
 
 // Search constructor
-Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box)
+Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box,
+               const std::vector<FeatureEnsemble>& fes)
     : config{config}
     , stats{}
     , at_{at.neutralize_negative_leaf_values()}
@@ -723,6 +743,8 @@ Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box
     , start_time_{time_clock::now()}
     , store_{config.memory_min_block_size}
     , prune_box_{}
+    , fes_{}
+    , prune_box_infeasible_{false}
 {
     if (config.max_memory < store_.get_mem_size()) {
         std::cout << config.max_memory << " vs " << store_.get_mem_size() << std::endl;
@@ -731,7 +753,12 @@ Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box
     if (!(config.focal_delta >= 0.0))
         throw std::runtime_error("focal_delta must be >= 0");
 
+    // One rank space for the main ensemble, the FE ensembles and the prune
+    // box: the main ensemble's splits on an engineered feature and the
+    // bounds of its FE ensemble are compared in it.
     fpmap_.add(at_);
+    for (const FeatureEnsemble& fe : fes)
+        fpmap_.add(fe.at);
     fpmap_.add(prune_box);
     fpmap_.finalize();
     atfp_ = fpmap_.transform(at_);
@@ -740,6 +767,15 @@ Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box
     int feat_id = 0;
     for (const Interval& ival : prune_box) {
         prune_box_.push_back(fpmap_.transform(feat_id++, ival));
+    }
+
+    // The root's box is empty and the prune box applies to every state, so
+    // the FE bounds of the root are propagated into the prune box.
+    fes_ = FeatureEnsembles(fes, fpmap_);
+    if (!fes_.empty()) {
+        if (prune_box_.size() < fes_.num_features())
+            prune_box_.resize(fes_.num_features(), IntervalFp());
+        prune_box_infeasible_ = !fes_.propagate_all(prune_box_);
     }
 }
 

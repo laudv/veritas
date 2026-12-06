@@ -40,6 +40,12 @@ using GFlatBox = std::vector<GInterval<T>>; // generic flatbox
 using FlatBox = GFlatBox<FloatT>;
 using FlatBoxFp = GFlatBox<FpT>;
 
+/** One feature constraint of a leaf's box. */
+struct LeafConstraint {
+    FeatId feat_id;
+    GInterval<FpT> ival;
+};
+
 template <typename T> class GBoxRef;
 
 template <typename T>

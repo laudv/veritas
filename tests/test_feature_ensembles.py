@@ -1,0 +1,326 @@
+"""Tests for feature-engineering (FE) ensembles: Config.get_search(at,
+prune_box, feature_ensembles). Feature `fe.feat_id` of every input is
+`fe.at.eval(x)`, and the search optimizes the main ensemble on the inputs
+extended with the engineered features.
+
+The ground truth is a brute force over the cells of the input space: the
+whole pipeline is constant between consecutive split thresholds on the input
+features, so one point per cell covers every output."""
+
+import itertools
+import unittest
+
+import numpy as np
+
+import veritas
+from veritas import Config, FeatureEnsemble, HeuristicType, Interval, StopReason
+
+try:
+    import xgboost as xgb
+except ModuleNotFoundError:
+    xgb = None
+
+ALL_HEURISTICS = [
+    (HeuristicType.MAX_OUTPUT, False),
+    (HeuristicType.MIN_OUTPUT, False),
+    (HeuristicType.MAX_COUNTING_OUTPUT, False),
+    (HeuristicType.MAX_POINTER_OUTPUT, False),
+    (HeuristicType.MIN_POINTER_OUTPUT, False),
+    (HeuristicType.MAX_POINTER_OUTPUT, True),
+    (HeuristicType.MIN_POINTER_OUTPUT, True),
+]
+
+
+def is_max(h):
+    return "MAX" in str(h)
+
+
+def train_xgb(cls, X, y, n_estimators, max_depth, seed):
+    # tree_method="hist": the converter misreads leaf values of "exact"
+    # models with learning_rate != 1 on recent XGBoost versions.
+    m = cls(n_estimators=n_estimators, max_depth=max_depth, learning_rate=0.3,
+            random_state=seed, tree_method="hist")
+    m.fit(X, y)
+    return veritas.get_addtree(m, silent=True)
+
+
+def cell_points(ats, num_inputs, box):
+    """One point per cell of the split thresholds of `ats` on the input
+    features, restricted to `box` ({feat_id: (lo, hi)}, lo inclusive)."""
+    axes = []
+    for f in range(num_inputs):
+        ts = sorted(set().union(*(at.get_splits().get(f, []) for at in ats)))
+        bounds = [-np.inf] + ts + [np.inf]
+        lo, hi = box.get(f, (-np.inf, np.inf))
+        pts = []
+        for a, b in zip(bounds, bounds[1:]):
+            a, b = max(a, lo), min(b, hi)
+            if a < b:
+                pts.append(a if np.isfinite(a) else (b - 1.0 if np.isfinite(b) else 0.0))
+        axes.append(pts)
+    return np.array(list(itertools.product(*axes)))
+
+
+def pipeline(main, fes, X_inputs):
+    """Main ensemble output and full feature matrix; `fes` is a list of
+    (AddTree, feat_id) in topological order."""
+    num_cols = max([X_inputs.shape[1]] + [f + 1 for _, f in fes])
+    X = np.zeros((X_inputs.shape[0], num_cols))
+    X[:, : X_inputs.shape[1]] = X_inputs
+    for at, f in fes:
+        X[:, f] = at.eval(X[:, : at.get_maximum_feat_id() + 1]).ravel()
+    return main.eval(X[:, : main.get_maximum_feat_id() + 1]).ravel(), X
+
+
+def brute_force(main, fes, num_inputs, box):
+    """(max, min) of the pipeline over the inputs in `box`. A constraint on
+    an engineered feature in `box` filters the inputs."""
+    X_inputs = cell_points([main] + [at for at, _ in fes], num_inputs, box)
+    out, X = pipeline(main, fes, X_inputs)
+    keep = np.ones(len(out), dtype=bool)
+    for _, f in fes:
+        if f in box:
+            keep &= (X[:, f] >= box[f][0]) & (X[:, f] < box[f][1])
+    return out[keep].max(), out[keep].min()
+
+
+def prune_box(box, num_features):
+    return [Interval(*box[f]) if f in box else Interval() for f in range(num_features)]
+
+
+def run_search(main, fes, h, box=None, num_features=0, partial=False, **conf):
+    c = Config(h)
+    c.focal_eps = 1.0  # best-first: the first solution is the optimum
+    c.partial_expansion = partial
+    for k, v in conf.items():
+        setattr(c, k, v)
+    pb = prune_box(box or {}, num_features)
+    s = c.get_search(main, pb, [FeatureEnsemble(at, f) for at, f in fes])
+    r = s.steps(100_000)
+    while r == StopReason.NONE:
+        r = s.steps(100_000)
+    return s, r
+
+
+def solution_point(sol, num_inputs):
+    """A point in the input part of a solution box."""
+    box = sol.box()
+    x = np.zeros(num_inputs)
+    for f in range(num_inputs):
+        ival = box.get(f, Interval())
+        if np.isfinite(ival.lo):
+            x[f] = ival.lo
+        elif np.isfinite(ival.hi):
+            x[f] = ival.hi - 1.0
+    return x
+
+
+@unittest.skipIf(xgb is None, "xgboost not installed")
+class TestFeatureEnsemblesBMI(unittest.TestCase):
+    """A diabetes risk model that uses an engineered feature, BMI =
+    weight / height^2. BMI is not a tree ensemble, so the pipeline
+    replaces it by an ensemble trained to approximate it from height and
+    weight, which makes the whole pipeline verifiable.
+
+    Without the BMI ensemble, the search treats BMI as a free input and
+    answers with people whose BMI does not match their height and weight."""
+
+    AGE, HEIGHT, WEIGHT, BMI = 0, 1, 2, 3
+
+    @classmethod
+    def setUpClass(cls):
+        rng = np.random.default_rng(1)
+        n = 5000
+        age = rng.uniform(20, 80, n)
+        height = rng.normal(172, 10, n).clip(145, 205)  # cm
+        bmi = rng.lognormal(np.log(26), 0.18, n).clip(15, 50)
+        weight = bmi * (height / 100) ** 2  # kg
+        X = np.column_stack([age, height, weight])
+        X = X.astype(np.float32).astype(np.float64)  # XGBoost uses float32
+        bmi = X[:, 2] / (X[:, 1] / 100) ** 2
+
+        cls.E = train_xgb(xgb.XGBRegressor, X, bmi, 30, 4, 0)
+        bmi_hat = cls.E.eval(X).ravel()
+        logit = -7 + 0.22 * (bmi - 18) + 0.05 * (age - 20)
+        y = rng.uniform(size=n) < 1 / (1 + np.exp(-logit))
+        cls.M = train_xgb(xgb.XGBClassifier, np.column_stack([X, bmi_hat]), y, 40, 3, 0)
+        cls.fes = [(cls.E, cls.BMI)]
+
+    def check_query(self, box):
+        true_max, _ = brute_force(self.M, self.fes, 3, box)
+        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_POINTER_OUTPUT):
+            s, r = run_search(self.M, self.fes, h, box, 4)
+            self.assertEqual(r, StopReason.OPTIMAL)
+            sol = s.get_solution(0)
+            self.assertAlmostEqual(sol.output, true_max, places=9)
+
+            # The solution box is realizable: any input in it has its BMI
+            # in the box, and the pipeline's output is the solution's.
+            x = solution_point(sol, 3)
+            out, X = pipeline(self.M, self.fes, x[None, :])
+            self.assertAlmostEqual(out[0], sol.output, places=9)
+            ival = sol.box()[self.BMI]
+            self.assertTrue(ival.lo <= X[0, self.BMI] < ival.hi)
+
+            # Without the BMI ensemble, the search answers with a BMI that
+            # the person in the box cannot have.
+            s_naive, _ = run_search(self.M, [], h, box, 4)
+            sol_naive = s_naive.get_solution(0)
+            self.assertGreater(sol_naive.output, true_max)
+            _, X = pipeline(self.M, self.fes, solution_point(sol_naive, 3)[None, :])
+            ival = sol_naive.box()[self.BMI]
+            self.assertFalse(ival.lo <= X[0, self.BMI] < ival.hi)
+        return true_max
+
+    def test_inputs_bounded(self):
+        """Highest risk of a 30-40 year old, 170-190 cm tall, under 75 kg."""
+        self.check_query({self.AGE: (30, 40), self.HEIGHT: (170, 190), self.WEIGHT: (-np.inf, 75)})
+
+    def test_engineered_feature_bounded(self):
+        """Highest risk of someone under 40 with a normal BMI (< 25)."""
+        self.check_query({self.AGE: (-np.inf, 40), self.BMI: (-np.inf, 25)})
+
+    def test_no_counterexample(self):
+        """Verify that nobody under 40 with a normal BMI gets a predicted
+        risk above 10%: no state at least that good is kept, so the search
+        ends without solutions. Without the BMI ensemble, it reports a false
+        counterexample."""
+        box = {self.AGE: (-np.inf, 40), self.BMI: (-np.inf, 25)}
+        threshold = np.log(0.1 / 0.9)  # p = 10%
+        true_max, _ = brute_force(self.M, self.fes, 3, box)
+        self.assertLess(true_max, threshold)
+        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_POINTER_OUTPUT):
+            s, r = run_search(self.M, self.fes, h, box, 4, ignore_state_when_worse_than=threshold)
+            self.assertEqual(r, StopReason.NO_MORE_OPEN)
+            self.assertEqual(s.num_solutions(), 0)
+            s, r = run_search(self.M, [], h, box, 4, ignore_state_when_worse_than=threshold)
+            self.assertGreater(s.num_solutions(), 0)
+
+
+@unittest.skipIf(xgb is None, "xgboost not installed")
+class TestFeatureEnsemblesRandom(unittest.TestCase):
+    """Random models against the brute force, for every heuristic. E1 reads
+    the inputs 0 and 1; in the chain case, E2 reads input 2 and e1."""
+
+    NUM_INPUTS = 3
+    E1, E2 = 3, 4
+
+    def models(self, seed, chain):
+        rng = np.random.default_rng(seed)
+        n = 400
+        X = rng.uniform(0, 1, size=(n, self.NUM_INPUTS)).astype(np.float32).astype(np.float64)
+        E1 = train_xgb(xgb.XGBRegressor, X[:, :2], X[:, 0] / (0.2 + X[:, 1]), 6, 3, seed)
+        fes = [(E1, self.E1)]
+        _, Xall = pipeline(E1, fes, X)  # main is a placeholder here
+        if chain:
+            Xpad = np.zeros((n, self.E1 + 1))
+            Xpad[:, 2:] = Xall[:, 2 : self.E1 + 1]
+            E2 = train_xgb(xgb.XGBRegressor, Xpad, Xpad[:, 2] * Xpad[:, 3], 6, 3, seed + 1)
+            fes.append((E2, self.E2))
+        _, Xall = pipeline(E1, fes, X)
+        y = np.sin(3 * Xall[:, self.E1]) - Xall[:, 2] + rng.normal(0, 0.1, n)
+        if chain:
+            y += Xall[:, self.E2]
+        M = train_xgb(xgb.XGBRegressor, Xall, y, 10, 3, seed + 2)
+        return M, fes
+
+    def test_brute_force(self):
+        for seed in range(8):
+            for chain in (False, True):
+                M, fes = self.models(seed, chain)
+                true_max, true_min = brute_force(M, fes, self.NUM_INPUTS, {})
+                steps = {}
+                for h, partial in ALL_HEURISTICS:
+                    with self.subTest(seed=seed, chain=chain, h=h, partial=partial):
+                        s, r = run_search(M, fes, h, partial=partial)
+                        self.assertEqual(r, StopReason.OPTIMAL)
+                        expected = true_max if is_max(h) else true_min
+                        self.assertAlmostEqual(s.get_solution(0).output, expected, places=9)
+                        steps[(h, partial)] = s.stats.num_steps
+                # Basic and Pointer expand the same states.
+                self.assertEqual(steps[(HeuristicType.MAX_OUTPUT, False)],
+                                 steps[(HeuristicType.MAX_POINTER_OUTPUT, False)])
+                self.assertEqual(steps[(HeuristicType.MIN_OUTPUT, False)],
+                                 steps[(HeuristicType.MIN_POINTER_OUTPUT, False)])
+
+    def test_prune_box(self):
+        """A prune box on an input and on both engineered features."""
+        M, fes = self.models(3, True)
+        _, X = pipeline(M, fes, cell_points([M] + [at for at, _ in fes], self.NUM_INPUTS, {}))
+        box = {
+            0: (0.2, 0.7),
+            self.E1: tuple(np.quantile(X[:, self.E1], [0.2, 0.6])),
+            self.E2: (-np.inf, np.quantile(X[:, self.E2], 0.5)),
+        }
+        true_max, true_min = brute_force(M, fes, self.NUM_INPUTS, box)
+        for h, partial in ALL_HEURISTICS:
+            with self.subTest(h=h, partial=partial):
+                s, _ = run_search(M, fes, h, box, self.E2 + 1, partial=partial)
+                expected = true_max if is_max(h) else true_min
+                self.assertAlmostEqual(s.get_solution(0).output, expected, places=9)
+
+
+class TestFeatureEnsemblesSmall(unittest.TestCase):
+    """Hand-built ensembles. Input 0 is x; feature 1 is e = E(x)."""
+
+    @staticmethod
+    def stump(feat_id, split, left, right, base=0.0):
+        at = veritas.AddTree(1, veritas.AddTreeType.REGR)
+        at.set_base_score(0, base)
+        t = at.add_tree()
+        t.split(t.root(), feat_id, split)
+        t.set_leaf_value(t.left(t.root()), 0, left)
+        t.set_leaf_value(t.right(t.root()), 0, right)
+        return at
+
+    def test_realizability(self):
+        # E(x) = 1 if x < 5 else 3. M rewards e >= 2 and x < 5, which no
+        # input satisfies: the optimum is max(M(x < 5, e = 1), M(x >= 5, e = 3)).
+        E = self.stump(0, 5.0, 1.0, 3.0)
+        M = self.stump(1, 2.0, 0.0, 10.0)
+        t = M.add_tree()
+        t.split(t.root(), 0, 5.0)
+        t.set_leaf_value(t.left(t.root()), 0, 100.0)
+        t.set_leaf_value(t.right(t.root()), 0, 0.0)
+        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_POINTER_OUTPUT):
+            s, _ = run_search(M, [(E, 1)], h)
+            self.assertEqual(s.get_solution(0).output, 100.0)  # x < 5, e = 1
+            s, _ = run_search(M, [], h)
+            self.assertEqual(s.get_solution(0).output, 110.0)  # e free
+
+    def test_infeasible_prune_box(self):
+        """E's outputs lie in [1, 3]: a prune box with e >= 4 is empty."""
+        E = self.stump(0, 5.0, 1.0, 3.0)
+        M = self.stump(1, 4.0, 0.0, 10.0)
+        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_POINTER_OUTPUT):
+            s, r = run_search(M, [(E, 1)], h, {1: (4.0, np.inf)}, 2)
+            self.assertEqual(r, StopReason.NO_MORE_OPEN)
+            self.assertEqual(s.num_solutions(), 0)
+            self.assertEqual(s.stats.num_fe_infeasible, 1)
+
+    def test_unread_feature(self):
+        """An FE ensemble whose feature nothing reads changes nothing."""
+        E = self.stump(0, 5.0, 1.0, 3.0)
+        M = self.stump(0, 2.0, 0.0, 10.0)
+        s0, _ = run_search(M, [], HeuristicType.MAX_POINTER_OUTPUT)
+        s1, _ = run_search(M, [(E, 7)], HeuristicType.MAX_POINTER_OUTPUT)
+        self.assertEqual(s0.get_solution(0).output, s1.get_solution(0).output)
+        self.assertEqual(s0.stats.num_steps, s1.stats.num_steps)
+
+    def test_invalid(self):
+        E = self.stump(0, 5.0, 1.0, 3.0)
+        M = self.stump(1, 2.0, 0.0, 10.0)
+        config = Config(HeuristicType.MAX_OUTPUT)
+        cyclic = self.stump(1, 2.0, 0.0, 1.0)  # e = E(e)
+        with self.assertRaisesRegex(RuntimeError, "depends on itself"):
+            config.get_search(M, [], [FeatureEnsemble(cyclic, 1)])
+        with self.assertRaisesRegex(RuntimeError, "two ensembles define"):
+            config.get_search(M, [], [FeatureEnsemble(E, 1), FeatureEnsemble(E, 1)])
+        multi = veritas.AddTree(2, veritas.AddTreeType.REGR)
+        multi.add_tree()
+        with self.assertRaisesRegex(RuntimeError, "one leaf value"):
+            config.get_search(M, [], [FeatureEnsemble(multi, 1)])
+
+
+if __name__ == "__main__":
+    unittest.main()

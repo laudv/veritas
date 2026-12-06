@@ -42,7 +42,18 @@ void init_search(py::module &m) {
         .def_readonly("num_states_ignored", &Statistics::num_states_ignored)
         .def_readonly("num_update_scores_fails", &Statistics::num_update_scores_fails)
         .def_readonly("num_focal_visits", &Statistics::num_focal_visits)
+        .def_readonly("num_fe_infeasible", &Statistics::num_fe_infeasible)
         ; // Statistics
+
+    py::class_<FeatureEnsemble>(m, "FeatureEnsemble", R"pbdoc(
+            A feature-engineering ensemble: feature `feat_id` is defined as
+            `at.eval(x)`, the raw output of `at`. The main ensemble of a
+            search may split on it, see `Config.get_search`.
+        )pbdoc")
+        .def(py::init<AddTree, FeatId>(), py::arg("at"), py::arg("feat_id"))
+        .def_readonly("at", &FeatureEnsemble::at)
+        .def_readonly("feat_id", &FeatureEnsemble::feat_id)
+        ; // FeatureEnsemble
 
     py::class_<Config>(m, "Config")
         .def(py::init<HeuristicType>())
@@ -63,11 +74,18 @@ void init_search(py::module &m) {
         .def_readwrite("multi_ignore_state_when_class0_worse_than",
                        &Config::multi_ignore_state_when_class0_worse_than)
         .def("get_search", [](const Config &conf, const AddTree &at,
-                              const py::object &pybox) {
+                              const py::object &pybox,
+                              const std::vector<FeatureEnsemble>& fes) {
             auto buf = tobox(pybox);
             auto fbox = BoxRef(buf).to_flatbox();
-            return conf.get_search(at, fbox);
-        }, py::arg("at"), py::arg("prune_box") = py::list())
+            return conf.get_search(at, fbox, fes);
+        }, py::arg("at"), py::arg("prune_box") = py::list(),
+           py::arg("feature_ensembles") = std::vector<FeatureEnsemble>{},
+        R"pbdoc(
+            Search for the optimum of `at` in `prune_box`. With
+            `feature_ensembles`, feature `fe.feat_id` of every input is
+            `fe.at.eval(x)`: the search optimizes `at(x, E_1(x), ...)`.
+        )pbdoc")
         ; // Config
 
     py::class_<Search, std::shared_ptr<Search>>(m, "Search")
