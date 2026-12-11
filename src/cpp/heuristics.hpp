@@ -504,13 +504,16 @@ public:
     bool update_scores(const AddTreeFp& at, FeatureEnsembles& fes,
                        const FlatBoxFp& prune_box, State &state) {
         using OrdLimOpen = OrdLimit<FloatT, OpenIsWorse>;
-        using OrdLimClass = OrdLimit<FloatT, ClassIsWorse>;
 
         this->initialize_state(at, state);
         leafiter.setup_flatbox(state.box, prune_box);
 
+        // The output is class 0 minus a class c >= 1. Class 0's bound is its
+        // best reachable leaf and a class c's bound is its worst, both in the
+        // open direction (the smallest leaf when maximizing, the largest when
+        // minimizing). ClassIsWorse only picks which class is subtracted.
         std::fill(hcmin, hcmin + (num_trees * num_leaf_values),
-                  OrdLimClass::best(class_isworse));
+                  OrdLimOpen::best(open_isworse));
 
         for (size_t tree_index = 0; tree_index < at.size(); ++tree_index) {
             FloatT *hcmin_tree = hcmin + (tree_index * num_leaf_values);
@@ -528,7 +531,7 @@ public:
                                          hcmin_tree[0], open_isworse);
                 for (int c = 1; c < num_leaf_values; ++c) {
                     hcmin_tree[c] = std::min(tree.leaf_value(leaf_id, c),
-                                             hcmin_tree[c], class_isworse);
+                                             hcmin_tree[c], open_isworse);
                 }
             }
 
