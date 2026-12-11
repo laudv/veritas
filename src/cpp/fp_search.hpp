@@ -33,8 +33,6 @@ enum class HeuristicType {
     MIN_POINTER_OUTPUT,
 
     MULTI_MAX_MAX_OUTPUT_DIFF,
-    MULTI_MAX_MIN_OUTPUT_DIFF,
-    MULTI_MIN_MAX_OUTPUT_DIFF,
 };
 
 class Search; // forward decl for Config

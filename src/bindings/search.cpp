@@ -23,8 +23,6 @@ void init_search(py::module &m) {
         .value("MIN_POINTER_OUTPUT", HeuristicType::MIN_POINTER_OUTPUT)
 
         .value("MULTI_MAX_MAX_OUTPUT_DIFF", HeuristicType::MULTI_MAX_MAX_OUTPUT_DIFF)
-        .value("MULTI_MAX_MIN_OUTPUT_DIFF", HeuristicType::MULTI_MAX_MIN_OUTPUT_DIFF)
-        .value("MULTI_MIN_MAX_OUTPUT_DIFF", HeuristicType::MULTI_MIN_MAX_OUTPUT_DIFF)
         ; // HeuristicType
     
     py::class_<Bounds>(m, "Bounds", R"pbdoc(

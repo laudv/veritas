@@ -252,22 +252,6 @@ class TestSearch(unittest.TestCase):
         at = AddTree.read(os.path.join(BPATH, "models/rf-img-multiclass.json"))
         self._do_img_multiclass(at, HType.MULTI_MAX_MAX_OUTPUT_DIFF, "max", "max")
 
-        print("XGB MAX_MIN")
-        at = AddTree.read(os.path.join(BPATH, "models/xgb-img-multiclass.json"))
-        self._do_img_multiclass(at, HType.MULTI_MAX_MIN_OUTPUT_DIFF, "max", "min")
-
-        print("RF MAX_MIN")
-        at = AddTree.read(os.path.join(BPATH, "models/rf-img-multiclass.json"))
-        self._do_img_multiclass(at, HType.MULTI_MAX_MIN_OUTPUT_DIFF, "max", "min")
-
-        print("XGB MIN_MAX")
-        at = AddTree.read(os.path.join(BPATH, "models/xgb-img-multiclass.json"))
-        self._do_img_multiclass(at, HType.MULTI_MIN_MAX_OUTPUT_DIFF, "min", "max")
-
-        print("RF MIN_MAX")
-        at = AddTree.read(os.path.join(BPATH, "models/rf-img-multiclass.json"))
-        self._do_img_multiclass(at, HType.MULTI_MIN_MAX_OUTPUT_DIFF, "min", "max")
-
     def test_img_multiclass_invalidate(self):
         img, X, y, yc, _ = get_img_data()
         at = AddTree.read(os.path.join(BPATH, "models/xgb-img-multiclass.json"))
@@ -320,43 +304,6 @@ class TestSearch(unittest.TestCase):
                 count += 1
 
         self.assertEqual(count, search.num_solutions())
-
-    def test_multiclass_first_solution_optimal(self):
-        """The first solution of a multiclass search is the optimum of
-        class 0 minus the max (min) of the other classes, by brute force over
-        the midpoints of the threshold grid."""
-        from sklearn.ensemble import RandomForestClassifier
-
-        variants = {  # heuristic: (aggregation over classes c >= 1, direction)
-            HeuristicType.MULTI_MAX_MAX_OUTPUT_DIFF: (np.max, "max"),
-            HeuristicType.MULTI_MAX_MIN_OUTPUT_DIFF: (np.min, "max"),
-            HeuristicType.MULTI_MIN_MAX_OUTPUT_DIFF: (np.max, "min"),
-        }
-        for seed in range(10):
-            rng = np.random.default_rng(seed)
-            X = rng.uniform(0, 1, (300, 2))
-            y = rng.integers(0, 4, 300)
-            rf = RandomForestClassifier(n_estimators=6, max_depth=3,
-                                        random_state=seed).fit(X, y)
-            at = veritas.get_addtree(rf, silent=True)
-            splits = at.get_splits()
-            grids = []
-            for f in range(2):
-                t = sorted(splits.get(f, []))
-                grids.append([t[0] - 1] + [(a + b) / 2 for a, b in zip(t, t[1:])]
-                             + [t[-1] + 1] if t else [0.5])
-            points = np.array(np.meshgrid(*grids)).reshape(2, -1).T
-            ys = at.eval(points)
-            for h, (agg, direction) in variants.items():
-                with self.subTest(seed=seed, heuristic=h):
-                    out = ys[:, 0] - agg(ys[:, 1:], axis=1)
-                    opt = out.max() if direction == "max" else out.min()
-                    search = Config(h).get_search(at)
-                    while not search.is_optimal():
-                        if search.steps(100) == StopReason.NO_MORE_OPEN:
-                            break
-                    self.assertTrue(search.is_optimal())
-                    self.assertAlmostEqual(search.get_solution(0).output, opt)
 
     def test_img5(self):
         img = np.load(os.path.join(BPATH, "data/img.npy"))

@@ -455,14 +455,20 @@ struct BasicOutputHeuristic
     };
 };
 
-template <typename OpenIsWorse, typename FocalIsWorse, typename ClassIsWorse>
+/**
+ * Multiclass: maximizes the margin of class 0 over the strongest other
+ * class, `f_0(x) - max_{c >= 1} f_c(x)`, for an ensemble with one leaf value
+ * per class. Queries that decompose over the other classes, such as
+ * `max_x f_0(x) - min_{c >= 1} f_c(x)`, are K-1 ordinary searches instead
+ * (see veritas.contrast_searches in Python).
+ */
+template <typename OpenIsWorse, typename FocalIsWorse>
 struct MultiOutputHeuristic {
     using State = OutputState;
 
     using OpenIsWorseT = OpenIsWorse;
     using FocalIsWorseT = FocalIsWorse;
-    using ClassIsWorseT = ClassIsWorse;
-    using SelfT = MultiOutputHeuristic<OpenIsWorse, FocalIsWorse, ClassIsWorse>;
+    using SelfT = MultiOutputHeuristic<OpenIsWorse, FocalIsWorse>;
 
     const int num_leaf_values;
     const int num_trees;
@@ -475,7 +481,6 @@ struct MultiOutputHeuristic {
 
     OutputStateOpenIsWorse<OpenIsWorseT> open_isworse;
     FocalIsWorseT focal_isworse;
-    ClassIsWorseT class_isworse;
 
     LeafIter<TreeFp> leafiter;
 
@@ -492,7 +497,6 @@ public:
         , buf(num_leaf_values*(this->num_trees + 2))
         , open_isworse()
         , focal_isworse()
-        , class_isworse()
         , leafiter()
         , expand_scratch_()
     {
@@ -508,10 +512,10 @@ public:
         this->initialize_state(at, state);
         leafiter.setup_flatbox(state.box, prune_box);
 
-        // The output is class 0 minus a class c >= 1. Class 0's bound is its
-        // best reachable leaf and a class c's bound is its worst, both in the
-        // open direction (the smallest leaf when maximizing, the largest when
-        // minimizing). ClassIsWorse only picks which class is subtracted.
+        // The output is class 0 minus the largest class c >= 1. Class 0's
+        // bound is its best reachable leaf and a class c's bound is its
+        // worst, both in the open direction (the smallest leaf when
+        // maximizing, the largest when minimizing).
         std::fill(hcmin, hcmin + (num_trees * num_leaf_values),
                   OrdLimOpen::best(open_isworse));
 
@@ -550,7 +554,7 @@ public:
         FloatT best_class_score = gc[1] + hc[1];
         for (int c = 2; c < num_leaf_values; ++c) {
             FloatT class_score = gc[c] + hc[c];
-            if (class_isworse(best_class_score, class_score)) {
+            if (class_score > best_class_score) {
                 best_class_score = class_score;
                 best_c = c;
             }
@@ -1308,9 +1312,7 @@ using MinPointerOutputHeuristic = PointerOutputHeuristic<GreaterIsWorse, LessIsW
 
 using MaxBasicOutputHeuristic = BasicOutputHeuristic<LessIsWorse, LessIsWorse>;
 using MinBasicOutputHeuristic = BasicOutputHeuristic<GreaterIsWorse, LessIsWorse>;
-using MaxMaxMultiOutputHeuristic = MultiOutputHeuristic<LessIsWorse, LessIsWorse, LessIsWorse>;
-using MinMaxMultiOutputHeuristic = MultiOutputHeuristic<GreaterIsWorse, LessIsWorse, LessIsWorse>;
-using MaxMinMultiOutputHeuristic = MultiOutputHeuristic<LessIsWorse, LessIsWorse, GreaterIsWorse>;
+using MaxMaxMultiOutputHeuristic = MultiOutputHeuristic<LessIsWorse, LessIsWorse>;
 
 } // namespace veritas
 

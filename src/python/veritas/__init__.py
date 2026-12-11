@@ -183,6 +183,7 @@ from .addtree_conversion import (
     test_conversion,
 )
 from .lgbm_converter import LGBMAddTreeConverter
+from .multiclass import contrast_searches
 from .robustness import (
     MilpRobustnessSearch,
     RobustnessSearch,

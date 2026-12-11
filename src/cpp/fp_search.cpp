@@ -671,10 +671,6 @@ static auto visit_heuristic(HeuristicType h, F&& f, const AddTree *at = nullptr)
         return f(HeuristicTag<MinPointerOutputHeuristic<uint16_t>>{});
     case HeuristicType::MULTI_MAX_MAX_OUTPUT_DIFF:
         return f(HeuristicTag<MaxMaxMultiOutputHeuristic>{});
-    case HeuristicType::MULTI_MAX_MIN_OUTPUT_DIFF:
-        return f(HeuristicTag<MaxMinMultiOutputHeuristic>{});
-    case HeuristicType::MULTI_MIN_MAX_OUTPUT_DIFF:
-        return f(HeuristicTag<MinMaxMultiOutputHeuristic>{});
     }
     throw std::runtime_error("invalid HeuristicType");
 }
