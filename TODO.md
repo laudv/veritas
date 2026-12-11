@@ -90,13 +90,13 @@
   reachable leaves (exact, but T*ceil(L/64) words per state, too much memory
   for deep trees), and storing only the pointers that changed relative to
   the parent state (more bookkeeping, worse worst case).
-- [ ] Open for `PointerOutputHeuristic`: `CountingOutputHeuristic`/
-  `MultiOutputHeuristic` variants (the multi-output bound is a per-class
+- [ ] Open for `PointerOutputHeuristic`: a `MultiOutputHeuristic`
+  variant (the multi-output bound is a per-class
   vector, needs a per-class leaf order).
 - [x] State expansion is part of the heuristic interface: every heuristic
   has an `expand(at, prune_box, parent, sink)` that generates the children
   of a state, and `SearchImpl::ChildSink` stores their boxes and pushes them
-  (see `expand_from_box`, heuristics.hpp). Basic/Counting/Multi use
+  (see `expand_from_box`, heuristics.hpp). Basic/Multi use
   `expand_from_box` (LeafIter + `update_scores` from the box, as before).
   `PointerOutputHeuristic::expand`: the expanded
   tree resolves to the child's leaf directly instead of `advance` scanning
@@ -231,8 +231,9 @@
   verifying: good enough, with a certificate (it needs the bound, so it
   costs like verifying).
 - [ ] Better secondary (focal) score. Today: the number of resolved trees
-  (depth); Counting adds `1 + count(leaf) / num_solutions` per resolved tree
-  for leaves used in earlier solutions. Ties already go to the best bound
+  (depth). The counting heuristic (removed) added
+  `1 + count(leaf) / num_solutions` per resolved tree for leaves used in
+  earlier solutions. Ties already go to the best bound
   (focal visits open best-bound first and keeps the first of equal scores).
   The score never affects the guarantee: any state in the band qualifies,
   the score only picks one. It is computed once per state (stored in

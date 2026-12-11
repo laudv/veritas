@@ -662,10 +662,6 @@ static auto visit_heuristic(HeuristicType h, F&& f, const AddTree *at = nullptr)
         return f(HeuristicTag<MaxBasicOutputHeuristic>{});
     case HeuristicType::MIN_OUTPUT:
         return f(HeuristicTag<MinBasicOutputHeuristic>{});
-    case HeuristicType::MAX_COUNTING_OUTPUT:
-        return f(HeuristicTag<MaxCountingOutputHeuristic>{});
-    case HeuristicType::MIN_COUNTING_OUTPUT:
-        return f(HeuristicTag<MinCountingOutputHeuristic>{});
     case HeuristicType::MAX_POINTER_OUTPUT:
         if (small_trees)
             return f(HeuristicTag<MaxPointerOutputHeuristic<uint8_t>>{});
@@ -712,24 +708,6 @@ Config::get_search(const AddTree& at, const FlatBox& prune_box,
         return std::make_shared<SearchImpl<H>>(*this, std::move(h), at,
                                                prune_box, fes);
     }, &at);
-}
-
-std::shared_ptr<Search>
-Config::reuse_heuristic(const Search& search, const FlatBox& prune_box) const {
-    if (search.config.heuristic != heuristic)
-        throw std::runtime_error("incompatible heuristic setting");
-    if (heuristic != HeuristicType::MAX_COUNTING_OUTPUT &&
-        heuristic != HeuristicType::MIN_COUNTING_OUTPUT)
-        throw std::runtime_error("reuse_heuristic only available on counting heuristics");
-
-    return visit_heuristic(heuristic, [this, &search, &prune_box](auto tag)
-            -> std::shared_ptr<Search> {
-        using H = typename decltype(tag)::type;
-        const auto& s = dynamic_cast<const SearchImpl<H>&>(search);
-        return std::make_shared<SearchImpl<H>>(
-            *this, s.heuristic, s.get_addtree(), prune_box,
-            std::vector<FeatureEnsemble>{});
-    });
 }
 
 // Search constructor

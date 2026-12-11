@@ -29,8 +29,6 @@ namespace veritas {
 enum class HeuristicType {
     MAX_OUTPUT,
     MIN_OUTPUT,
-    MAX_COUNTING_OUTPUT,
-    MIN_COUNTING_OUTPUT,
     MAX_POINTER_OUTPUT,
     MIN_POINTER_OUTPUT,
 
@@ -164,13 +162,6 @@ struct Config {
     std::shared_ptr<Search> get_search(
         const AddTree& at, const FlatBox& prune_box,
         const std::vector<FeatureEnsemble>& fes) const;
-
-    /**
-     * Reuse the heuristic of the given Search. Use this with the counting
-     * heuristics to keep the counts between runs.
-     */
-    std::shared_ptr<Search> reuse_heuristic(const Search& search,
-                                            const FlatBox& prune_box) const;
 };
 
 struct Statistics {

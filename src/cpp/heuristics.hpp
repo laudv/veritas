@@ -36,8 +36,7 @@
  *
  * `fes` is the search's FeatureEnsembles (see feature_ensembles.hpp; empty
  * if there are none). The engine passes it to each call, like the ensemble
- * `at` and the prune box, so that a heuristic shared by two searches (see
- * Config::reuse_heuristic) holds no reference into either.
+ * `at` and the prune box.
  * - `void notify_new_solution(at, prune_box, const State&)`: called when a
  *   state is accepted as a solution.
  *
@@ -468,75 +467,6 @@ struct BasicOutputHeuristic
                              const FlatBoxFp& /*prune_box*/,
                              const State& /*state*/) {
         // nothing to do here
-    }
-};
-
-template <typename OpenIsWorse, typename FocalIsWorse>
-struct CountingOutputHeuristic
-    : public OutputHeuristic<OpenIsWorse, FocalIsWorse,
-                             CountingOutputHeuristic<OpenIsWorse, FocalIsWorse>> {
-
-    using OpenIsWorseT = OpenIsWorse;
-    using FocalIsWorseT = FocalIsWorse;
-    using SelfT = CountingOutputHeuristic<OpenIsWorse, FocalIsWorse>;
-    using BaseT = OutputHeuristic<OpenIsWorse, FocalIsWorse, SelfT>;
-    using State = typename BaseT::State;
-
-    std::vector<std::vector<int>> counts;
-    int num_solutions = 0;
-
-    CountingOutputHeuristic() : BaseT(), counts{} {}
-
-    void initialize_state(const AddTreeFp& at, OutputState& state) {
-        state.gscore = at.base_score(0);
-        state.hscore = 0.0;
-        state.next_tree = -1;
-    }
-
-    void update_gscore(const AddTreeFp& at, OutputState& state,
-                       size_t tree_index, NodeId leaf_id) {
-        state.gscore += at[tree_index].leaf_value(leaf_id, 0);
-        state.fscore += get_count_for(tree_index, leaf_id);
-    };
-
-    FloatT get_count_for(size_t tree_index, NodeId leaf_id) const {
-        if (tree_index >= counts.size())
-            return 1;
-        const std::vector<int>& counts_for_tree = counts[tree_index];
-        if (counts_for_tree.size() <= static_cast<size_t>(leaf_id))
-            return 1;
-
-        FloatT value = 1.0 + static_cast<FloatT>(counts_for_tree[leaf_id]) /
-                             static_cast<FloatT>(num_solutions);
-
-        return value;
-    }
-
-    void incr_count_for(size_t tree_index, NodeId leaf_id) {
-        if (tree_index >= counts.size())
-            counts.resize(tree_index+1);
-        std::vector<int>& counts_for_tree = counts[tree_index];
-        size_t leaf_id_size_t = static_cast<size_t>(leaf_id);
-        if (counts_for_tree.size() <= leaf_id_size_t)
-            counts_for_tree.resize(leaf_id_size_t+1);
-        ++counts_for_tree[leaf_id];
-    }
-
-    void notify_new_solution(const AddTreeFp& at,
-                             const FlatBoxFp& prune_box,
-                             const State& state) {
-        this->leafiter.setup_flatbox(state.box, prune_box);
-        for (size_t tree_index = 0; tree_index < at.size(); ++tree_index) {
-            const auto& t = at[tree_index];
-            this->leafiter.setup_tree(t);
-            NodeId leaf_id = this->leafiter.next();
-            if (leaf_id == -1)
-                throw std::runtime_error("leaf_id == -1?");
-            if (this->leafiter.next() != -1)
-                throw std::runtime_error("not a unique leaf");
-            incr_count_for(tree_index, leaf_id);
-        }
-        ++num_solutions;
     }
 };
 
@@ -1402,8 +1332,6 @@ using MinPointerOutputHeuristic = PointerOutputHeuristic<GreaterIsWorse, LessIsW
 
 using MaxBasicOutputHeuristic = BasicOutputHeuristic<LessIsWorse, LessIsWorse>;
 using MinBasicOutputHeuristic = BasicOutputHeuristic<GreaterIsWorse, LessIsWorse>;
-using MaxCountingOutputHeuristic = CountingOutputHeuristic<LessIsWorse, LessIsWorse>;
-using MinCountingOutputHeuristic = CountingOutputHeuristic<GreaterIsWorse, LessIsWorse>;
 using MaxMaxMultiOutputHeuristic = MultiOutputHeuristic<LessIsWorse, LessIsWorse, LessIsWorse>;
 using MinMaxMultiOutputHeuristic = MultiOutputHeuristic<GreaterIsWorse, LessIsWorse, LessIsWorse>;
 using MaxMinMultiOutputHeuristic = MultiOutputHeuristic<LessIsWorse, LessIsWorse, GreaterIsWorse>;

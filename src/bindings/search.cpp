@@ -19,8 +19,6 @@ void init_search(py::module &m) {
     py::enum_<HeuristicType>(m, "HeuristicType")
         .value("MAX_OUTPUT",          HeuristicType::MAX_OUTPUT)
         .value("MIN_OUTPUT",          HeuristicType::MIN_OUTPUT)
-        .value("MAX_COUNTING_OUTPUT", HeuristicType::MAX_COUNTING_OUTPUT)
-        .value("MIN_COUNTING_OUTPUT", HeuristicType::MIN_COUNTING_OUTPUT)
         .value("MAX_POINTER_OUTPUT", HeuristicType::MAX_POINTER_OUTPUT)
         .value("MIN_POINTER_OUTPUT", HeuristicType::MIN_POINTER_OUTPUT)
 

@@ -23,7 +23,6 @@ except ModuleNotFoundError:
 ALL_HEURISTICS = [
     (HeuristicType.MAX_OUTPUT, False),
     (HeuristicType.MIN_OUTPUT, False),
-    (HeuristicType.MAX_COUNTING_OUTPUT, False),
     (HeuristicType.MAX_POINTER_OUTPUT, False),
     (HeuristicType.MIN_POINTER_OUTPUT, False),
     (HeuristicType.MAX_POINTER_OUTPUT, True),
