@@ -88,6 +88,7 @@
 #include "basics.hpp"
 #include "block_store.hpp"
 #include "box.hpp"
+#include "box_workspace.hpp"
 #include "feature_ensembles.hpp"
 #include "fp_search.hpp" // Config
 #include "interval.hpp"
@@ -743,27 +744,26 @@ struct PointerOutputHeuristic {
      *
      * - `ptrs` holds the pointers of the state last scored (score_root or
      *   update_child); `payload()` returns them.
-     * - `parent_flatbox` is the flatbox of the state last passed to expand,
-     *   with at least one interval for every feature that a main tree splits
-     *   on or that an FE ensemble reads or defines.
-     * - `child_flatbox` equals `parent_flatbox` between update_child calls:
-     *   update_child refines it for one child and then restores it.
      * - `touched` is all zeros and `touched_trees` is empty between
      *   update_child calls: they mark the trees to advance for one child.
-     * - `extra` holds the engineered-feature intervals that the last
-     *   update_child changed (see FeatureEnsembles::propagate).
      * - `constraints` holds the box constraints of the last child whose
-     *   `extra` was not empty: its leaf's constraints plus `extra`.
+     *   propagation changed an interval: its leaf's constraints plus
+     *   `box_.propagated()`.
      */
     struct Scratch {
         std::vector<PtrT> ptrs; // one per tree
-        FlatBoxFp parent_flatbox;
-        FlatBoxFp child_flatbox;
         std::vector<uint8_t> touched; // one per tree
         std::vector<uint32_t> touched_trees;
-        std::vector<LeafConstraint> extra;
         std::vector<LeafConstraint> constraints;
     } scratch_;
+
+    /**
+     * The flat boxes of the state last passed to expand (the parent), with
+     * at least one interval for every feature that a main tree splits on or
+     * that an FE ensemble reads or defines, and of the child being scored:
+     * update_child refines the child, and restores it to the parent.
+     */
+    BoxWorkspace box_;
 
     bool partial_expansion_ = false; // Config::partial_expansion
     std::vector<LeafConstraint> fe_path_; // see expand_fe_tree
@@ -1063,11 +1063,8 @@ struct PointerOutputHeuristic {
     void expand(const AddTreeFp& at, FeatureEnsembles& fes,
                 const FlatBoxFp& prune_box, const State& parent, Sink& sink) {
         leafiter.setup_flatbox(parent.box, prune_box);
-        scratch_.parent_flatbox = leafiter.flatbox;
-        size_t nf = std::max(num_features(), fes.num_features());
-        if (scratch_.parent_flatbox.size() < nf)
-            scratch_.parent_flatbox.resize(nf, IntervalFp());
-        scratch_.child_flatbox = scratch_.parent_flatbox;
+        box_.load(leafiter.flatbox,
+                  std::max(num_features(), fes.num_features()));
 
         if (static_cast<size_t>(parent.next_tree) >= trees_.size()) {
             expand_fe_tree(at, fes, parent, sink);
@@ -1129,11 +1126,11 @@ struct PointerOutputHeuristic {
             sink.infeasible();
             return;
         }
-        if (!scratch_.extra.empty()) {
+        if (!box_.propagated().empty()) {
             scratch_.constraints.assign(cbegin, cend);
             scratch_.constraints.insert(scratch_.constraints.end(),
-                                        scratch_.extra.begin(),
-                                        scratch_.extra.end());
+                                        box_.propagated().begin(),
+                                        box_.propagated().end());
             cbegin = scratch_.constraints.data();
             cend = cbegin + scratch_.constraints.size();
         }
@@ -1179,7 +1176,7 @@ struct PointerOutputHeuristic {
         size_t k = parent.payload.begin[tree];
         for (; k < info.num_leaves; ++k) {
             size_t leaf = info.leaf_offset + k;
-            if (!leaf_overlaps(leaf, scratch_.parent_flatbox))
+            if (!leaf_overlaps(leaf, box_.parent()))
                 continue;
             if (values_[leaf] != vk)
                 break; // the residual's pointer k'
@@ -1206,27 +1203,30 @@ struct PointerOutputHeuristic {
      * (index into values_) of main tree `tree` == parent.next_tree, which
      * resolves to the leaf directly, or the root-to-leaf path of a leaf of
      * an FE tree (`tree` == -1). Only the touched main trees are advanced.
-     * With FE ensembles, scratch_.extra is the engineered-feature intervals
-     * that changed; the child's box must include them.
+     * With FE ensembles, box_.propagated() is the engineered-feature
+     * intervals that changed; the child's box must include them.
      */
     ChildStatus update_child(FeatureEnsembles& fes, const State& parent,
                              int tree, size_t leaf,
                              const LeafConstraint *cbegin,
                              const LeafConstraint *cend, State& state) {
         resolve_split_tree(parent, tree, leaf, state);
-        apply_constraints(cbegin, cend);
+        box_.apply(cbegin, cend);
         ChildStatus status = ChildStatus::OK;
-        if (!propagate_fes(fes, cbegin, cend))
+        if (!box_.propagate(fes, cbegin, cend)) {
             status = ChildStatus::INFEASIBLE;
-        else if (!advance_touched(state))
-            status = ChildStatus::FAILED;
+        } else {
+            touch_changes();
+            if (!advance_touched(state))
+                status = ChildStatus::FAILED;
+        }
         clear_touched();
 
         if (status == ChildStatus::OK)
-            finalize_state(fes, scratch_.child_flatbox, state);
+            finalize_state(fes, box_.child(), state);
         else
             state.hscore = Limits<FloatT>::max;
-        restore_child_flatbox(cbegin, cend);
+        box_.restore();
         return status;
     }
 
@@ -1245,42 +1245,19 @@ struct PointerOutputHeuristic {
         }
     }
 
-    /** Refine scratch_.child_flatbox by the constraints [cbegin, cend), and
-     * mark the trees whose thresholds the refinement crossed. */
-    void apply_constraints(const LeafConstraint *cbegin,
-                           const LeafConstraint *cend) {
-        for (auto c = cbegin; c != cend; ++c) {
-            IntervalFp& d = scratch_.child_flatbox[c->feat_id];
-            d = d.intersect(c->ival);
-            touch_refinement(c->feat_id,
-                             scratch_.parent_flatbox[c->feat_id], d);
-        }
+    /** Mark the trees whose thresholds the child's refinements crossed
+     * (box_.changes(), in order). */
+    void touch_changes() {
+        for (const Refinement& r : box_.changes())
+            touch_refinement(r.feat_id, r.from, r.to);
     }
 
-    /** Propagate the FE bounds into scratch_.child_flatbox (refined by the
-     * constraints [cbegin, cend)), and mark the trees whose thresholds on
-     * an engineered feature the propagation crossed. The changed intervals
-     * are in scratch_.extra. False if the child's box is empty. */
-    bool propagate_fes(FeatureEnsembles& fes, const LeafConstraint *cbegin,
-                       const LeafConstraint *cend) {
-        scratch_.extra.clear();
-        if (fes.empty())
-            return true;
-        if (!fes.propagate(scratch_.parent_flatbox, scratch_.child_flatbox,
-                             cbegin, cend, scratch_.extra))
-            return false;
-        for (const LeafConstraint& c : scratch_.extra)
-            touch_refinement(c.feat_id, scratch_.parent_flatbox[c.feat_id],
-                             scratch_.child_flatbox[c.feat_id]);
-        return true;
-    }
-
-    /** Advance the marked trees on scratch_.child_flatbox. False if a tree
+    /** Advance the marked trees on the child's flat box. False if a tree
      * has no overlapping leaf left. */
     bool advance_touched(State& state) {
         for (uint32_t t : scratch_.touched_trees)
             if (scratch_.ptrs[t] != RESOLVED
-                    && !advance(t, scratch_.child_flatbox, state))
+                    && !advance(t, box_.child(), state))
                 return false;
         return true;
     }
@@ -1289,18 +1266,6 @@ struct PointerOutputHeuristic {
         for (uint32_t t : scratch_.touched_trees)
             scratch_.touched[t] = 0;
         scratch_.touched_trees.clear();
-    }
-
-    /** Undo the refinement of scratch_.child_flatbox by
-     * apply_constraints(cbegin, cend) and propagate_fes. */
-    void restore_child_flatbox(const LeafConstraint *cbegin,
-                               const LeafConstraint *cend) {
-        for (auto c = cbegin; c != cend; ++c)
-            scratch_.child_flatbox[c->feat_id]
-                = scratch_.parent_flatbox[c->feat_id];
-        for (const LeafConstraint& c : scratch_.extra)
-            scratch_.child_flatbox[c.feat_id]
-                = scratch_.parent_flatbox[c.feat_id];
     }
 };
 
