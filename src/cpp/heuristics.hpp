@@ -23,9 +23,9 @@
  *   `payload()` returns the data of the state last scored (see
  *   PointerOutputHeuristic).
  * - `static std::shared_ptr<H> create(const Config&, const AddTree&)`.
- * - `void prepare(const AddTreeFp& at)`: called by every search that uses
- *   the heuristic, before `score_root`, with the ensemble in Fp ranks. A
- *   heuristic that precomputes tables builds them here.
+ * - `void prepare(const AddTreeFp& at)`: called once, before `score_root`,
+ *   with the ensemble in Fp ranks. A heuristic that precomputes tables
+ *   builds them here.
  * - `bool score_root(at, fes, prune_box, State& root)`: scores the root
  *   state, whose box is empty (only the prune box applies). False drops the
  *   root (counted in `stats.num_update_scores_fails`).
@@ -37,8 +37,6 @@
  * `fes` is the search's FeatureEnsembles (see feature_ensembles.hpp; empty
  * if there are none). The engine passes it to each call, like the ensemble
  * `at` and the prune box.
- * - `void notify_new_solution(at, prune_box, const State&)`: called when a
- *   state is accepted as a solution.
  *
  * Feature-engineering (FE) ensembles: a state whose main trees are all
  * resolved is a solution only if its box is realizable (see
@@ -418,13 +416,6 @@ public:
         throw std::runtime_error("override in Sub!");
     }
 
-    /** Sub needs to implement this: */
-    void notify_new_solution(const AddTreeFp& /*at*/,
-                             const FlatBoxFp& /*prune_box*/,
-                             const State& /*state*/) {
-        throw std::runtime_error("override in Sub!");
-    }
-
     /**
      * Factory used by Config::get_search to construct a heuristic from just
      * a Config and an AddTree, uniformly across heuristic types (see
@@ -462,12 +453,6 @@ struct BasicOutputHeuristic
         state.gscore += at[tree_index].leaf_value(leaf_id, 0);
         state.fscore += 1; // deeper solution first
     };
-
-    void notify_new_solution(const AddTreeFp& /*at*/,
-                             const FlatBoxFp& /*prune_box*/,
-                             const State& /*state*/) {
-        // nothing to do here
-    }
 };
 
 template <typename OpenIsWorse, typename FocalIsWorse, typename ClassIsWorse>
@@ -625,12 +610,6 @@ public:
         state.gscore = 0.0;
         state.hscore = 0.0;
         state.next_tree = -1;
-    }
-
-    void notify_new_solution(const AddTreeFp& /*at*/,
-                             const FlatBoxFp& /*prune_box*/,
-                             const State& /*state*/) {
-        // nothing to do here
     }
 
     /** See OutputHeuristic::create -- MultiOutputHeuristic's constructor
@@ -1315,12 +1294,6 @@ struct PointerOutputHeuristic {
         for (const LeafConstraint& c : scratch_.extra)
             scratch_.child_flatbox[c.feat_id]
                 = scratch_.parent_flatbox[c.feat_id];
-    }
-
-    void notify_new_solution(const AddTreeFp& /*at*/,
-                             const FlatBoxFp& /*prune_box*/,
-                             const State& /*state*/) {
-        // nothing to do here
     }
 };
 

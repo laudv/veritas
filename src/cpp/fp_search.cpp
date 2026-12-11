@@ -583,7 +583,6 @@ private:
         );
 
         const State& sol_state = solutions_.back().state;
-        heuristic->notify_new_solution(atfp_, prune_box_, sol_state);
 
         // Ties keep the older solution first, as a stable sort does.
         size_t i = solutions_.size()-1;

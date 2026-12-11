@@ -35,8 +35,6 @@ def is_max(h):
 
 
 def train_xgb(cls, X, y, n_estimators, max_depth, seed):
-    # tree_method="hist": the converter misreads leaf values of "exact"
-    # models with learning_rate != 1 on recent XGBoost versions.
     m = cls(n_estimators=n_estimators, max_depth=max_depth, learning_rate=0.3,
             random_state=seed, tree_method="hist")
     m.fit(X, y)
