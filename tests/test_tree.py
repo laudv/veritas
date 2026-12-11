@@ -3,7 +3,7 @@ import pickle
 import unittest
 
 import numpy as np
-from veritas import BOOL_SPLIT_VALUE, FALSE_INTERVAL, TRUE_INTERVAL, AddTree, AddTreeType, FloatT, Interval, LtSplit
+from veritas import BOOL_SPLIT_VALUE, FALSE_INTERVAL, TRUE_INTERVAL, AddTree, AddTreeType, FeatMap, FloatT, Interval, LtSplit
 
 BPATH = os.path.dirname(__file__)
 
@@ -220,6 +220,13 @@ class TestTree(unittest.TestCase):
 
         # check that get_maximum_feat_id returns 3
         self.assertEqual(at[0].get_maximum_feat_id(), 3)
+
+    def test_featmap_transform_keeps_base_score(self):
+        at = AddTree(1, AddTreeType.REGR)
+        at.set_base_score(0, 2.0)
+        at.add_tree()
+
+        self.assertEqual(FeatMap(["a"]).transform(at, 1).get_base_score(0), 2.0)
 
     def test_min_num_columns(self):
         at = AddTree(1, AddTreeType.REGR)

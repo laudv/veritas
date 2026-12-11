@@ -110,6 +110,8 @@ namespace veritas {
         AddTree transform(const AddTree& at, int instance=0) const {
             instance = clean_instance(instance);
             AddTree new_at(at.num_leaf_values(), at.get_type());
+            for (int i = 0; i < at.num_leaf_values(); ++i)
+                new_at.base_score(i) = at.base_score(i);
             for (const Tree& t : at) {
                 Tree& new_t = new_at.add_tree();
                 transform(t, t.root(), new_t, new_t.root(), instance);
