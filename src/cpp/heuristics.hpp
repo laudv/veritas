@@ -252,19 +252,23 @@ inline void append_root_path(const TreeFp& t, NodeId leaf_id,
 struct ExpandFromBoxScratch {
     LeafIter<TreeFp> iter;
     std::vector<IntervalPairFp> path;
-    // Only with FE ensembles: the parent's flatbox, and a copy that
-    // propagation refines for one child and that is then restored.
-    FlatBoxFp parent_flatbox;
-    FlatBoxFp child_flatbox;
-    std::vector<IntervalPairFp> extra;
+    // Only with FE ensembles: the parent's and the child's flat box, with
+    // at least `num_features` intervals (one more than the largest feature
+    // that a main tree splits on).
+    BoxWorkspace box;
+    size_t num_features = 0;
+
+    void prepare(const AddTreeFp& at) {
+        num_features = static_cast<size_t>(at.get_maximum_feat_id()) + 1;
+    }
 };
 
 /**
  * The expansion of a heuristic that scores a state from its box alone, with
  * `h.update_scores(at, fes, prune_box, state)`. The children are generated in
  * LeafIter order, and their boxes are refined by the splits on the leaf's
- * root-to-leaf path, plus the engineered-feature intervals that changed
- * (see FeatureEnsembles::propagate).
+ * root-to-leaf path, plus the engineered-feature intervals that
+ * FeatureEnsembles::propagate narrowed. `s.prepare(at)` was called.
  */
 template <typename H, typename Sink>
 void expand_from_box(H& h, ExpandFromBoxScratch& s, FeatureEnsembles& fes,
@@ -274,44 +278,29 @@ void expand_from_box(H& h, ExpandFromBoxScratch& s, FeatureEnsembles& fes,
     s.iter.clear(); // the sink may have thrown BlockStoreOOM mid-iteration
     s.iter.setup(t, parent.box, prune_box);
 
-    size_t nf = fes.num_features();
-    if (!fes.empty()) {
-        s.parent_flatbox = s.iter.flatbox;
-        if (s.parent_flatbox.size() < nf)
-            s.parent_flatbox.resize(nf, IntervalFp());
-        s.child_flatbox = s.parent_flatbox;
-    }
+    if (!fes.empty())
+        s.box.load(s.iter.flatbox,
+                   std::max(s.num_features, fes.num_features()));
 
     for (NodeId leaf_id = s.iter.next(); leaf_id != -1;
             leaf_id = s.iter.next()) {
         s.path.clear();
         append_root_path(t, leaf_id, s.path);
 
-        if (!fes.empty()) {
-            // Propagation only reads the features below nf.
-            for (const IntervalPairFp& p : s.path)
-                if (static_cast<size_t>(p.feat_id) < nf)
-                    s.child_flatbox[p.feat_id]
-                        = s.child_flatbox[p.feat_id].intersect(p.interval);
-            bool feasible = fes.propagate(s.parent_flatbox, s.child_flatbox,
-                                          s.path, s.extra);
-            auto restore = [&](std::span<const IntervalPairFp> cs) {
-                for (const IntervalPairFp& c : cs)
-                    if (static_cast<size_t>(c.feat_id) < nf)
-                        s.child_flatbox[c.feat_id]
-                            = s.parent_flatbox[c.feat_id];
-            };
-            restore(s.path);
-            restore(s.extra);
+        typename H::State child;
+        if (fes.empty()) {
+            child.box = sink.make_box(parent, s.path);
+        } else {
+            s.box.apply(s.path);
+            bool feasible = fes.propagate(s.box);
+            if (feasible)
+                child.box = sink.make_box(parent, s.box.changes());
+            s.box.restore();
             if (!feasible) {
                 sink.infeasible();
                 continue;
             }
-            s.path.insert(s.path.end(), s.extra.begin(), s.extra.end());
         }
-
-        typename H::State child;
-        child.box = sink.make_box(parent, s.path);
         bool success = h.update_scores(at, fes, prune_box, child);
         sink.push(std::move(child), success);
     }
@@ -386,8 +375,7 @@ public:
                         prune_box, parent, sink);
     }
 
-    /** Nothing to precompute. */
-    void prepare(const AddTreeFp& /*at*/) {}
+    void prepare(const AddTreeFp& at) { expand_scratch_.prepare(at); }
 
     bool score_root(const AddTreeFp& at, FeatureEnsembles& fes,
                     const FlatBoxFp& prune_box, State& root) {
@@ -596,8 +584,7 @@ public:
                         sink);
     }
 
-    /** Nothing to precompute. */
-    void prepare(const AddTreeFp& /*at*/) {}
+    void prepare(const AddTreeFp& at) { expand_scratch_.prepare(at); }
 
     bool score_root(const AddTreeFp& at, FeatureEnsembles& fes,
                     const FlatBoxFp& prune_box, State& root) {
@@ -1202,7 +1189,7 @@ struct PointerOutputHeuristic {
         resolve_split_tree(parent, tree, leaf, state);
         box_.apply(ivals);
         ChildStatus status = ChildStatus::OK;
-        if (!box_.propagate(fes, ivals)) {
+        if (!fes.propagate(box_)) {
             status = ChildStatus::INFEASIBLE;
         } else {
             touch_changes();

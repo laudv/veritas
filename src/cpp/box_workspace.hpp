@@ -5,11 +5,11 @@
  *
  * Expanding a state generates one child per leaf of the split tree that
  * overlaps the state's box. Every child's box is the parent's box refined by
- * the constraints of its leaf (and, with feature ensembles, by the bounds of
- * the engineered features that propagation derives from it). A
- * BoxWorkspace holds the parent's flat box and one child flat box: the child
- * is refined for one child at a time, scored, and restored to the parent
- * before the next child. The refinements are recorded (`changes()`), so
+ * the intervals of its leaf (and, with feature ensembles, by the bounds of
+ * the engineered features that FeatureEnsembles::propagate derives from
+ * them). A BoxWorkspace holds the parent's flat box and one child flat box:
+ * the child is refined for one child at a time, scored, and restored to the
+ * parent before the next child. The refinements are recorded (`changes()`), so
  * that
  *
  * - restoring the child only rewrites the features that changed;
@@ -25,7 +25,6 @@
 #define VERITAS_BOX_WORKSPACE_HPP
 
 #include "box.hpp"
-#include "feature_ensembles.hpp"
 
 #include <span>
 #include <vector>
@@ -44,7 +43,6 @@ class BoxWorkspace {
     FlatBoxFp parent_;
     FlatBoxFp child_; // equal to parent_ except at the features in changes_
     std::vector<Refinement> changes_;
-    std::vector<IntervalPairFp> propagated_; // buffer for propagate
 
 public:
     /**
@@ -65,45 +63,37 @@ public:
 
     /**
      * The refinements of the child since the last restore, in the order in
-     * which they were made: one per interval of `apply` that narrowed the
-     * child's interval (a feature can appear more than once, with `to` the
-     * interval after that one), then one per interval that `propagate`
-     * changed. `from` is always the parent's interval. Valid until the next
-     * apply, propagate or restore.
+     * which they were made: one per `refine` that narrowed the child's
+     * interval (a feature can appear more than once, with `to` the interval
+     * after that refine). For a child, these are first the intervals of its
+     * leaf (`apply`), then the engineered-feature intervals that
+     * FeatureEnsembles::propagate narrowed. `from` is always the parent's
+     * interval. Valid until the next refine, apply or restore.
      */
     std::span<const Refinement> changes() const { return changes_; }
 
-    /** Intersect the child with each of `ivals`, in order. */
-    void apply(std::span<const IntervalPairFp> ivals) {
-        for (const IntervalPairFp& p : ivals) {
-            IntervalFp& d = child_[p.feat_id];
-            IntervalFp refined = d.intersect(p.interval);
-            if (refined == d)
-                continue;
-            d = refined;
-            changes_.push_back({p.feat_id, parent_[p.feat_id], d});
-        }
-    }
-
     /**
-     * Intersect the child's engineered-feature intervals with the bounds of
-     * the feature ensembles, after `apply(ivals)` (see
-     * FeatureEnsembles::propagate). The intervals that changed are recorded
-     * in `changes()`. False if an interval became empty.
+     * Intersect the child's interval of feature `feat_id` with `ival`, which
+     * must overlap it. Recorded in `changes()` if the interval narrowed;
+     * returns whether it did.
      */
-    bool propagate(FeatureEnsembles& fes,
-                   std::span<const IntervalPairFp> ivals) {
-        propagated_.clear();
-        if (fes.empty())
-            return true;
-        bool feasible = fes.propagate(parent_, child_, ivals, propagated_);
-        for (const IntervalPairFp& c : propagated_)
-            changes_.push_back({c.feat_id, parent_[c.feat_id],
-                                child_[c.feat_id]});
-        return feasible;
+    bool refine(FeatId feat_id, IntervalFp ival) {
+        IntervalFp& d = child_[feat_id];
+        IntervalFp refined = d.intersect(ival);
+        if (refined == d)
+            return false;
+        d = refined;
+        changes_.push_back({feat_id, parent_[feat_id], d});
+        return true;
     }
 
-    /** Undo `apply` and `propagate`: the child equals the parent again. */
+    /** Refine the child by each of `ivals`, in order. */
+    void apply(std::span<const IntervalPairFp> ivals) {
+        for (const IntervalPairFp& p : ivals)
+            refine(p.feat_id, p.interval);
+    }
+
+    /** Undo the refinements: the child equals the parent again. */
     void restore() {
         for (const Refinement& r : changes_)
             child_[r.feat_id] = parent_[r.feat_id];

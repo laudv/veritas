@@ -38,15 +38,16 @@
 #include "addtree.hpp"
 #include "basics.hpp"
 #include "box.hpp"
+#include "box_workspace.hpp"
 #include "fp.hpp"
 #include "interval.hpp"
 #include "tree.hpp"
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <utility>
-#include <span>
 #include <vector>
 
 namespace veritas {
@@ -169,35 +170,32 @@ public:
     const std::vector<Ensemble>& ensembles() const { return ens_; }
 
     /**
-     * Intersect the e_i intervals of `child` with the bounds of the FE
-     * ensembles. `child` is `parent` intersected with `ivals`; `parent` was
-     * propagated. Only the ensembles that read
-     * a feature that changed are recomputed, in topological order: for the
-     * others, the parent's interval of e_i already lies inside the bound.
-     * Appends one interval pair to `extra` (cleared first) per e_i interval
-     * that changed. False if an interval became empty: then `child` is only
-     * partly refined, and `extra` lists the intervals that changed.
+     * Intersect the e_i intervals of the workspace's child with the bounds
+     * of the FE ensembles, with `box.refine`. The parent was propagated.
+     * Only the ensembles that read a feature that changed (`box.changes()`)
+     * are recomputed, in topological order: for the others, the parent's
+     * interval of e_i already lies inside the bound. False if an interval
+     * became empty: then the child is only partly refined.
      */
-    bool propagate(const FlatBoxFp& parent, FlatBoxFp& child,
-                   std::span<const IntervalPairFp> ivals,
-                   std::vector<IntervalPairFp>& extra) {
-        extra.clear();
-        check_size(parent);
-        check_size(child);
-        for (const IntervalPairFp& p : ivals) {
-            size_t f = static_cast<size_t>(p.feat_id);
-            if (f < num_features_ && child[f] != parent[f])
-                mark_dirty(p.feat_id);
-        }
+    bool propagate(BoxWorkspace& box) {
+        if (ens_.empty())
+            return true;
+        check_size(box.child());
+        for (const Refinement& r : box.changes())
+            if (static_cast<size_t>(r.feat_id) < num_features_)
+                mark_dirty(r.feat_id);
         bool feasible = true;
         if (!dirty_list_.empty()) {
             for (const Ensemble& e : ens_) {
                 if (!reads_dirty(e))
                     continue;
-                if (!refine(e, child, extra)) {
+                std::optional<IntervalFp> d = bounded(e, box.child());
+                if (!d) {
                     feasible = false;
                     break;
                 }
+                if (box.refine(e.feat_id, *d))
+                    mark_dirty(e.feat_id);
             }
         }
         clear_dirty();
@@ -208,16 +206,13 @@ public:
      * interval became empty. */
     bool propagate_all(FlatBoxFp& box) {
         check_size(box);
-        std::vector<IntervalPairFp> changed; // not needed by the caller
-        bool feasible = true;
         for (const Ensemble& e : ens_) {
-            if (!refine(e, box, changed)) {
-                feasible = false;
-                break;
-            }
+            std::optional<IntervalFp> d = bounded(e, box);
+            if (!d)
+                return false;
+            box[e.feat_id] = *d;
         }
-        clear_dirty();
-        return feasible;
+        return true;
     }
 
     /**
@@ -330,24 +325,18 @@ private:
         return false;
     }
 
-    /** Intersect the interval of e's feature in `box` with e's bound. If it
-     * changed, mark the feature dirty and append it to `extra`. False if the
-     * interval became empty; `box` is then unchanged. */
-    bool refine(const Ensemble& e, FlatBoxFp& box,
-                std::vector<IntervalPairFp>& extra) {
+    /** The interval of e's feature in `box` intersected with e's bound;
+     * nothing if that is empty. */
+    std::optional<IntervalFp> bounded(const Ensemble& e,
+                                      const FlatBoxFp& box) {
         Bound b = bound(e, box);
         IntervalFp r = ranks(e, b.lo, b.hi);
-        IntervalFp& d = box[e.feat_id];
-        FpT new_lo = std::max(d.lo, r.lo);
-        FpT new_hi = std::min(d.hi, r.hi);
-        if (new_lo >= new_hi)
-            return false;
-        if (new_lo != d.lo || new_hi != d.hi) {
-            d = IntervalFp(new_lo, new_hi);
-            mark_dirty(e.feat_id);
-            extra.push_back({e.feat_id, d});
-        }
-        return true;
+        const IntervalFp& d = box[e.feat_id];
+        FpT lo = std::max(d.lo, r.lo);
+        FpT hi = std::min(d.hi, r.hi);
+        if (lo >= hi)
+            return std::nullopt;
+        return IntervalFp(lo, hi);
     }
 };
 
