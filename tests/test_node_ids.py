@@ -1,0 +1,146 @@
+"""Node ids of trees that are copied or transformed.
+
+`Tree.split(id, ...)` gives the two new children the next free node ids, so a
+tree's node ids depend on the order in which its nodes were split. Functions
+that copy a tree rebuild it node by node and assign ids in their own traversal
+order. Users who keep node ids of the original tree (e.g., the leaf ids returned
+by `Search.get_solution_nodes`) expect them to refer to the same nodes in the
+copy.
+
+Each test builds the same tree in two split orders:
+
+- `preorder`: depth-first, left before right. This is the order used by the
+  converters (xgb, lgbm, sklearn, groot).
+- `bfs`: breadth-first. A hand-built tree can have this order.
+
+and checks that the copy has the same node id at every position in the tree.
+"""
+
+import unittest
+
+from veritas import AddTree, AddTreeType
+
+# Leaf values by path from the root ('l' = left, 'r' = right). Distinct and
+# nonzero so no tree is dropped as all-zero and no leaf is confused with another.
+LEAF_VALUES = {
+    "lll": 3.0,
+    "llr": -5.0,
+    "lr": 7.0,
+    "rl": -11.0,
+    "rr": 13.0,
+}
+
+# Splits by path: (feat_id, split_value).
+SPLITS = {
+    "": (0, 1.0),
+    "l": (1, 1.0),
+    "r": (2, 1.0),
+    "ll": (0, 0.0),
+}
+
+# Split orders, as lists of paths.
+SPLIT_ORDERS = {
+    # node ids: ""=0, l=1, r=2, ll=3, lll=5, llr=6, lr=4, rl=7, rr=8
+    "preorder": ["", "l", "ll", "r"],
+    # node ids: ""=0, l=1, r=2, ll=3, lll=7, llr=8, lr=4, rl=5, rr=6
+    "bfs": ["", "l", "r", "ll"],
+}
+
+
+def node_at(t, path):
+    n = t.root()
+    for d in path:
+        n = t.left(n) if d == "l" else t.right(n)
+    return n
+
+
+def build_tree(at, order, leaf_values):
+    """Add a tree to `at`, split in the order named `order`; `leaf_values(path)`
+    gives the list of leaf values of the leaf at `path`."""
+    t = at.add_tree()
+    for path in SPLIT_ORDERS[order]:
+        feat_id, split_value = SPLITS[path]
+        t.split(node_at(t, path), feat_id, split_value)
+    for path in LEAF_VALUES:
+        for c, v in enumerate(leaf_values(path)):
+            t.set_leaf_value(node_at(t, path), c, v)
+    return t
+
+
+def singleclass_at(order):
+    at = AddTree(1, AddTreeType.REGR)
+    at.set_base_score(0, 0.5)
+    build_tree(at, order, lambda p: [LEAF_VALUES[p]])
+    return at
+
+
+def multiclass_at(order, num_leaf_values=3):
+    at = AddTree(num_leaf_values, AddTreeType.REGR)
+    build_tree(at, order, lambda p: [(c + 1) * LEAF_VALUES[p] for c in range(num_leaf_values)])
+    return at
+
+
+def node_ids_by_path(t, n=None, path=""):
+    """Map path -> node id for every node in the tree."""
+    if n is None:
+        n = t.root()
+    ids = {path: n}
+    if t.is_internal(n):
+        ids.update(node_ids_by_path(t, t.left(n), path + "l"))
+        ids.update(node_ids_by_path(t, t.right(n), path + "r"))
+    return ids
+
+
+class TestNodeIds(unittest.TestCase):
+    def assertSameNodeIds(self, t_orig, t_copy):
+        self.assertEqual(node_ids_by_path(t_orig), node_ids_by_path(t_copy))
+
+    # The tree is built as intended, and the two orders give different ids.
+    def test_split_orders_differ(self):
+        ids = {o: node_ids_by_path(singleclass_at(o)[0]) for o in SPLIT_ORDERS}
+        self.assertEqual(set(ids["preorder"]), set(ids["bfs"]))
+        self.assertNotEqual(ids["preorder"], ids["bfs"])
+        self.assertEqual(ids["preorder"]["lll"], 5)
+        self.assertEqual(ids["bfs"]["lll"], 7)
+
+    # Copies that keep the node ids.
+
+    def test_copy(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                at = singleclass_at(order)
+                self.assertSameNodeIds(at[0], at.copy()[0])
+
+    def test_add_tree_treeref(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                at = singleclass_at(order)
+                at2 = AddTree(1, AddTreeType.REGR)
+                at2.add_tree(at[0])
+                self.assertSameNodeIds(at[0], at2[0])
+
+    def test_add_trees(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                at = singleclass_at(order)
+                at2 = AddTree(1, AddTreeType.REGR)
+                at2.add_trees(at)
+                self.assertSameNodeIds(at[0], at2[0])
+
+    def test_neutralize_negative_leaf_values(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                at = singleclass_at(order)
+                self.assertSameNodeIds(at[0], at.neutralize_negative_leaf_values()[0])
+
+    def test_swap_class(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                at = multiclass_at(order)
+                at2 = at.copy()
+                at2.swap_class(2)
+                self.assertSameNodeIds(at[0], at2[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

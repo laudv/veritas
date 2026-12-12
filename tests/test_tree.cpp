@@ -304,6 +304,41 @@ int test_prune2() {
     return result;
 }
 
+int test_split_order() {
+    // Split breadth-first: the node ids differ from a left-first preorder.
+    Tree t(1);
+    t.split(t[""], {0, 1.0});
+    t.split(t["l"], {1, 1.0});
+    t.split(t["r"], {2, 1.0});
+    t.split(t["ll"], {0, 0.0});
+    t.leaf_value(t["lll"], 0) = 1.0;
+    t.leaf_value(t["llr"], 0) = 2.0;
+    t.leaf_value(t["lr"], 0) = 3.0;
+    t.leaf_value(t["rl"], 0) = 4.0;
+    t.leaf_value(t["rr"], 0) = 5.0;
+
+    std::vector<NodeId> order = t.get_split_order();
+    std::vector<NodeId> expected_order = {t[""], t["l"], t["r"], t["ll"]};
+
+    Tree u = t.copy_structure<Tree>(2, [](const LtSplit& s) { return s; });
+
+    int result = true
+        && order == expected_order
+        && t["lll"] == 7 && t["rl"] == 5
+        && u.num_nodes() == t.num_nodes()
+        && u.num_leaf_values() == 2
+        ;
+    for (const char *path : {"", "l", "r", "ll", "lll", "llr", "lr", "rl", "rr"})
+        result = result && u[path] == t[path];
+    for (NodeId id : t.get_split_order())
+        result = result && u.get_split(id) == t.get_split(id);
+    for (NodeId id : u.get_leaf_ids())
+        result = result && u.leaf_value(id, 0) == 0.0 && u.leaf_value(id, 1) == 0.0;
+
+    std::cout << "test_split_order " << result << std::endl;
+    return result;
+}
+
 int test_negate_leaf_values() {
     TreeFp t(1);
     t.split(t[""], {1, 5});
@@ -384,6 +419,7 @@ int main_tree() {
         && test_eval1()
         && test_prune1()
         && test_prune2()
+        && test_split_order()
         && test_negate_leaf_values()
         && test_make_multiclass()
         ;

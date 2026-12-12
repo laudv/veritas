@@ -371,7 +371,39 @@ public:
 
 
 
-    /** Prune all branches that are never taken for examples in the given box. */
+    /**
+     * The internal nodes in the order in which they were split.
+     *
+     * `split(id)` gives the two new children the next two free node ids, so
+     * the k-th split creates the nodes `2k+1` (left) and `2k+2` (right).
+     * Splitting a new tree's nodes in this order gives it the same node ids
+     * as this tree. A parent always comes before its children.
+     */
+    std::vector<NodeId> get_split_order() const {
+        std::vector<NodeId> order(num_nodes() / 2);
+        for (NodeId id = 0; id < static_cast<NodeId>(num_nodes()); ++id)
+            if (is_internal(id))
+                order[(left(id) - 1) / 2] = id;
+        return order;
+    }
+
+    /**
+     * Construct a tree with the same structure and node ids as this tree.
+     *
+     * The splits are converted by `map_split(const SplitType&)`. The new tree
+     * has `num_leaf_values` leaf values per leaf, all zero (`LeafValueT{}`);
+     * the caller fills them in, using the leaf ids of this tree.
+     */
+    template <typename OtherTreeT, typename MapSplitF>
+    OtherTreeT copy_structure(int num_leaf_values, MapSplitF&& map_split) const {
+        OtherTreeT new_tree(num_leaf_values);
+        for (NodeId id : get_split_order())
+            new_tree.split(id, map_split(get_split(id)));
+        return new_tree;
+    }
+
+    /** Prune all branches that are never taken for examples in the given box.
+     * The pruned tree has new node ids. */
     SelfT prune(const BoxRefT& box) const;
 
     /** See NodeRef::find_minmax_leaf_value */
