@@ -59,7 +59,6 @@ struct FeatureEnsemble {
 };
 
 class FeatureEnsembles {
-public:
     struct Ensemble {
         AddTreeFp at;
         FeatId feat_id;
@@ -67,7 +66,6 @@ public:
         size_t tree_offset; // the global index of its first tree
     };
 
-private:
     // In topological order: an ensemble comes after the ensembles whose
     // features it reads.
     std::vector<Ensemble> ens_;
@@ -160,14 +158,10 @@ public:
      * The flatboxes passed to propagate have at least this size. */
     size_t num_features() const { return num_features_; }
 
-    size_t num_trees() const { return trees_.size(); }
-
     /** Tree `g` in the global numbering of all FE trees. */
     const TreeFp& tree(size_t g) const {
         return ens_[trees_[g].first].at[trees_[g].second];
     }
-
-    const std::vector<Ensemble>& ensembles() const { return ens_; }
 
     /**
      * Intersect the e_i intervals of the workspace's child with the bounds

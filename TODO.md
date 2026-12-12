@@ -93,7 +93,10 @@
 - [ ] Open for `PointerOutputHeuristic`: a `MultiOutputHeuristic`
   variant (the multi-output bound is a per-class
   vector, needs a per-class leaf order).
-- [x] State expansion is part of the heuristic interface: every heuristic
+- [x] (Superseded in v1 step 4: the engine runs the expansion,
+  `SearchImpl::expand_`, and heuristics only score; see the file docs of
+  fp_search.cpp and heuristics.hpp.) State expansion is part of the
+  heuristic interface: every heuristic
   has an `expand(at, prune_box, parent, sink)` that generates the children
   of a state, and `SearchImpl::ChildSink` stores their boxes and pushes them
   (see `expand_from_box`, heuristics.hpp). Basic/Multi use
@@ -115,7 +118,9 @@
   leaves from its pointer. It tests every remaining leaf where the
   `LeafIter` only visits overlapping subtrees, and was slower than before
   for MIN at radius 0.2 (5-13% fewer steps).
-- [x] Early cutoff with `ignore_state_when_worse_than`. The child of leaf j
+- [x] (Now the optional `child_bound` member, used by
+  `SearchImpl::expand_`; `make_box` became `SearchImpl::store_child_`.)
+  Early cutoff with `ignore_state_when_worse_than`. The child of leaf j
   has an open score of at best `parent_open - v_k + v_j` (v_k: the expanded
   tree's bound in the parent; the other trees' bounds only get worse), so
   `PointerOutputHeuristic::expand` asks `sink.ignore(bound)` before

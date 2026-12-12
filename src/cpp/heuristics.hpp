@@ -13,8 +13,8 @@
  *
  * Types and members a heuristic H provides:
  *
- * - `H::State`, with `open_score()`, `focal_score()`, `is_valid_state()`, a
- *   `BoxRefFp box` and an `int next_tree`. The engine stores the box (see
+ * - `H::State`, with `open_score()`, `focal_score()`, a `BoxRefFp box` and
+ *   an `int next_tree`. The engine stores the box (see
  *   `sink.child`); `next_tree` is the tree to split the state on (see
  *   "Split tree" below).
  * - `H::OpenIsWorseT`, `H::FocalIsWorseT`, and the members `open_isworse`
@@ -192,19 +192,11 @@ struct OutputState {
         return fscore;
     }
 
-    /**
-     * Does this state represent a valid path through the branches of the trees?
-     * A state is invalid if the hscore is infinite, which happens when there is
-     * at least one tree with not a remaining overlapping root-to-leaf branch.
-     */
-    bool is_valid_state() const {
-        return !std::isinf(hscore);
-    }
-
-    /** Default constructor produces invalid state */
+    /** Not yet scored: the heuristic's score_root or score_child sets the
+     * scores and next_tree. */
     OutputState()
         : gscore{}
-        , hscore{Limits<FloatT>::max} // invalid
+        , hscore{}
         , fscore{}
         , next_tree{-1}
         , box{}
@@ -265,33 +257,28 @@ struct SplitLeaf {
     NodeId node;
 };
 
-/** Append the splits on the root-to-leaf path of `leaf_id` to `path`. */
-inline void append_root_path(const TreeFp& t, NodeId leaf_id,
-                             std::vector<IntervalPairFp>& path) {
-    for (NodeId n = leaf_id; !t.is_root(n);) {
-        bool is_left = t.is_left_child(n);
-        n = t.parent(n);
-        const LtSplitFp& s = t.get_split(n);
-        auto ivals = s.get_intervals();
-        path.push_back({s.feat_id,
-                        is_left ? std::get<0>(ivals) : std::get<1>(ivals)});
-    }
-}
 
-template <typename OpenIsWorse, typename FocalIsWorse, typename Sub>
-struct OutputHeuristic {
+/**
+ * Scores every state from scratch: per tree, the best leaf that overlaps
+ * the state's flat box bounds the tree's output (a resolved tree, one
+ * overlapping leaf, adds its value to gscore). O(T * reachable leaves) per
+ * state; PointerOutputHeuristic computes the same bounds incrementally.
+ */
+template <typename OpenIsWorse, typename FocalIsWorse>
+struct BasicOutputHeuristic {
     using State = OutputState;
 
     // *IsWorse has an operator()(a, b) which returns true when a is 'worse'
     // than b, i.e., b should be tried before a
     using OpenIsWorseT = OpenIsWorse;
     using FocalIsWorseT = FocalIsWorse;
+    using SelfT = BasicOutputHeuristic<OpenIsWorse, FocalIsWorse>;
 
     OutputStateOpenIsWorse<OpenIsWorseT> open_isworse;
     FocalIsWorseT focal_isworse;
     LeafIter<TreeFp> leafiter; // used by update_scores
 
-    OutputHeuristic()
+    BasicOutputHeuristic()
         : open_isworse{}, focal_isworse{}, leafiter{} {}
 
     /** Score `state` on `flatbox`: prune_box ∩ the state's box. */
@@ -301,7 +288,10 @@ struct OutputHeuristic {
         using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
         FloatT best_of_best = OrdLim::worst(open_isworse);
 
-        static_cast<Sub *>(this)->initialize_state(at, state);
+        state.gscore = at.base_score(0);
+        state.hscore = 0.0;
+        state.fscore = 0.0;
+        state.next_tree = -1;
 
         leafiter.use_flatbox(flatbox);
         for (size_t tree_index = 0; tree_index < at.size(); ++tree_index) {
@@ -326,8 +316,8 @@ struct OutputHeuristic {
                     state.next_tree = static_cast<int>(tree_index);
                 }
             } else {
-                static_cast<Sub *>(this)->update_gscore(
-                        at, state, tree_index, leaf_id);
+                state.gscore += t.leaf_value(leaf_id, 0);
+                state.fscore += 1; // deeper solution first
             }
         }
         return true; // true = success
@@ -348,60 +338,15 @@ struct OutputHeuristic {
         return update_scores(at, flatbox, root);
     }
 
-    /** Sub needs to implement this: */
-    void initialize_gscore(const AddTreeFp & /*at*/,
-                               OutputState & /*state*/, size_t /*tree_index*/,
-                               NodeId /*leaf_id*/) {
-        throw std::runtime_error("override in Sub!");
-    };
-
-    /** Sub needs to implement this: */
-    void update_gscore(const AddTreeFp& /*at*/, OutputState& /*state*/,
-                       size_t /*tree_index*/, NodeId /*leaf_id*/) {
-        throw std::runtime_error("override in Sub!");
-    };
-
-    void update_hscore(const AddTreeFp& /*at*/ ) {
-        throw std::runtime_error("override in Sub!");
-    }
-
     /**
      * Factory used by Config::get_search to construct a heuristic from just
      * a Config and an AddTree, uniformly across heuristic types (see
      * MultiOutputHeuristic::create for the other shape this takes).
      */
-    static std::shared_ptr<Sub> create(const Config& conf,
-                                       const AddTree& /*at*/) {
-        if (conf.partial_expansion)
-            throw std::runtime_error("partial_expansion needs a pointer heuristic");
-        return std::make_shared<Sub>();
+    static std::shared_ptr<SelfT> create(const Config& /*conf*/,
+                                         const AddTree& /*at*/) {
+        return std::make_shared<SelfT>();
     }
-};
-
-template <typename OpenIsWorse, typename FocalIsWorse>
-struct BasicOutputHeuristic
-    : public OutputHeuristic<OpenIsWorse, FocalIsWorse,
-                             BasicOutputHeuristic<OpenIsWorse, FocalIsWorse>> {
-
-    using OpenIsWorseT = OpenIsWorse;
-    using FocalIsWorseT = FocalIsWorse;
-    using SelfT = BasicOutputHeuristic<OpenIsWorse, FocalIsWorse>;
-    using BaseT = OutputHeuristic<OpenIsWorse, FocalIsWorse, SelfT>;
-    using State = typename BaseT::State;
-
-    BasicOutputHeuristic() : BaseT() {}
-
-    void initialize_state(const AddTreeFp& at, OutputState& state) {
-        state.gscore = at.base_score(0);
-        state.hscore = 0.0;
-        state.next_tree = -1;
-    }
-
-    void update_gscore(const AddTreeFp& at, OutputState& state,
-                       size_t tree_index, NodeId leaf_id) {
-        state.gscore += at[tree_index].leaf_value(leaf_id, 0);
-        state.fscore += 1; // deeper solution first
-    };
 };
 
 /**
@@ -552,14 +497,14 @@ struct MultiOutputHeuristic {
         }
         state.gscore = 0.0;
         state.hscore = 0.0;
+        state.fscore = 0.0;
         state.next_tree = -1;
     }
 
-    /** See OutputHeuristic::create -- MultiOutputHeuristic's constructor
-     * additionally needs the ensemble's number of leaf values and trees. */
+    /** See BasicOutputHeuristic::create -- MultiOutputHeuristic's
+     * constructor additionally needs the ensemble's number of leaf values
+     * and trees. */
     static std::shared_ptr<SelfT> create(const Config& conf, const AddTree& at) {
-        if (conf.partial_expansion)
-            throw std::runtime_error("partial_expansion needs a pointer heuristic");
         // The margin needs class 0 and at least one other class.
         if (at.num_leaf_values() < 2)
             throw std::runtime_error(
@@ -568,33 +513,12 @@ struct MultiOutputHeuristic {
     }
 };
 
-/** Same shape as OutputState, plus a per-tree pointer into the tree's
- * best-first sorted leaves (see PointerOutputHeuristic). The pointers are
- * stored by SearchImpl (fp_search.cpp), see PointerOutputHeuristic::payload. */
+/** OutputState plus a per-tree pointer into the tree's best-first sorted
+ * leaves (see PointerOutputHeuristic). The pointers are stored by
+ * SearchImpl (fp_search.cpp), see PointerOutputHeuristic::payload. */
 template <typename PtrT>
-struct PointerOutputState {
-    FloatT gscore;
-    FloatT hscore;
-    FloatT fscore;
-    int next_tree;
-    BoxRefFp box;
-    typename BlockStore<PtrT>::Ref payload; // the pointers, one per tree
-
-    FloatT open_score() const { return gscore + hscore; }
-    FloatT focal_score() const { return fscore; }
-
-    /** Same invariant as OutputState::is_valid_state(). */
-    bool is_valid_state() const { return !std::isinf(hscore); }
-
-    /** Default constructor produces invalid state (not yet computed). */
-    PointerOutputState()
-        : gscore{}
-        , hscore{Limits<FloatT>::max}
-        , fscore{}
-        , next_tree{-1}
-        , box{}
-        , payload{}
-    {}
+struct PointerOutputState : OutputState {
+    typename BlockStore<PtrT>::Ref payload{}; // the pointers, one per tree
 };
 
 /**
@@ -708,7 +632,7 @@ struct PointerOutputHeuristic {
      * The pointers of the state last scored (score_root or score_child).
      * SearchImpl stores them in `state.payload` when it keeps the state.
      */
-    const std::vector<PtrT>& payload() const { return scratch_.ptrs; }
+    std::span<const PtrT> payload() const { return scratch_.ptrs; }
 
     size_t num_features() const { return feat_begin_.size() - 1; }
 
@@ -895,7 +819,7 @@ struct PointerOutputHeuristic {
      * Fill hscore and next_tree of `state` from scratch_.ptrs. gscore and
      * fscore are already up to date.
      */
-    bool finalize_state(State& state) {
+    void finalize_state(State& state) {
         using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
         FloatT best_of_best = OrdLim::worst(open_isworse);
 
@@ -912,7 +836,6 @@ struct PointerOutputHeuristic {
                 state.next_tree = static_cast<int>(i);
             }
         }
-        return true;
     }
 
     void prepare(const AddTreeFp& at) { build_tables(at); }
@@ -924,13 +847,11 @@ struct PointerOutputHeuristic {
         std::fill(scratch_.ptrs.begin(), scratch_.ptrs.end(), PtrT{0});
         state.gscore = at.base_score(0);
         state.fscore = 0;
-        for (size_t i = 0; i < trees_.size(); ++i) {
-            if (!advance(i, flatbox, state)) {
-                state.hscore = Limits<FloatT>::max;
+        for (size_t i = 0; i < trees_.size(); ++i)
+            if (!advance(i, flatbox, state))
                 return false;
-            }
-        }
-        return finalize_state(state);
+        finalize_state(state);
+        return true;
     }
 
     /** Leaf `leaf`'s index into values_ (and leaf_box_begin_). */
@@ -1037,11 +958,10 @@ struct PointerOutputHeuristic {
             touch_refinement(r.feat_id, r.from, r.to);
         bool ok = advance_touched(box.child(), state);
         clear_touched();
-        if (!ok) {
-            state.hscore = Limits<FloatT>::max;
+        if (!ok)
             return false;
-        }
-        return finalize_state(state);
+        finalize_state(state);
+        return true;
     }
 
     /** Start the child from its parent's pointers and scores, with the
@@ -1053,11 +973,9 @@ struct PointerOutputHeuristic {
         state.gscore = parent.gscore;
         state.fscore = parent.fscore;
         if (leaf.tree >= 0) {
-            size_t tree = static_cast<size_t>(leaf.tree);
-            state.gscore += values_[node_leaf_[trees_[tree].node_offset
-                                    + static_cast<size_t>(leaf.node)]];
+            state.gscore += values_[leaf_index(leaf)];
             state.fscore += 1; // deeper solution first
-            scratch_.ptrs[tree] = RESOLVED;
+            scratch_.ptrs[static_cast<size_t>(leaf.tree)] = RESOLVED;
         }
     }
 

@@ -48,6 +48,7 @@
 #include "tree.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -73,6 +74,46 @@ std::ostream& operator<<(std::ostream& strm, StopReason r)
 
     return strm;
 #undef VER_STOP_REASON_CASE
+}
+
+/**
+ * Append the splits on the root-to-leaf path of `leaf_id` to `path`, one
+ * interval per split (a feature may occur several times). The engine reuses
+ * one `path` buffer for all leaves, hence the output parameter.
+ */
+static void append_root_path(const TreeFp& t, NodeId leaf_id,
+                             std::vector<IntervalPairFp>& path) {
+    for (NodeId n = leaf_id; !t.is_root(n);) {
+        bool is_left = t.is_left_child(n);
+        n = t.parent(n);
+        const LtSplitFp& s = t.get_split(n);
+        auto ivals = s.get_intervals();
+        path.push_back({s.feat_id,
+                        is_left ? std::get<0>(ivals) : std::get<1>(ivals)});
+    }
+}
+
+/**
+ * Throw if a leaf value or base score of `at` is not finite: the bounds of
+ * the search would be infinite or NaN.
+ */
+static void check_finite(const AddTree& at, const char *what) {
+    for (int c = 0; c < at.num_leaf_values(); ++c)
+        if (!std::isfinite(at.base_score(c)))
+            throw std::invalid_argument(std::string(what)
+                    + ": base score is not finite");
+    for (size_t m = 0; m < at.size(); ++m) {
+        const Tree& t = at[m];
+        for (NodeId n = 0; static_cast<size_t>(n) < t.num_nodes(); ++n) {
+            if (!t.is_leaf(n))
+                continue;
+            for (int c = 0; c < t.num_leaf_values(); ++c)
+                if (!std::isfinite(t.leaf_value(n, c)))
+                    throw std::invalid_argument(std::string(what)
+                            + ": tree " + std::to_string(m)
+                            + " has a leaf value that is not finite");
+        }
+    }
 }
 
 template <typename State>
@@ -171,6 +212,8 @@ public:
     {
         if (config.max_memory < get_allocated_memory_())
             throw std::runtime_error("max_memory too low");
+        if (config.partial_expansion && !HAS_EXPAND_PARTIAL)
+            throw std::runtime_error("partial_expansion needs a pointer heuristic");
         init_();
     }
 
@@ -549,17 +592,19 @@ private:
     }
 
     /**
-     * Whether a `scored` state goes to open: false if scoring failed, if the
-     * state is invalid, or if it is worse than
-     * Config::ignore_state_when_worse_than (counted in `stats`, except
-     * invalid states). Scoring is checked first: a failed scoring may leave
-     * the state's scores unset.
+     * Whether a `scored` state goes to open: false if scoring failed or if
+     * the state is worse than Config::ignore_state_when_worse_than, both
+     * counted in `stats`. Scoring is checked first: a failed scoring may
+     * leave the state's scores unset. The open score of a scored state is
+     * finite: the leaf values and base scores are (see check_finite).
      */
     bool keep_state_(const State& state, bool scored) {
+#ifdef VERITAS_SANITY_CHECKS
+        if (scored && !std::isfinite(state.open_score()))
+            throw std::logic_error("open score is not finite");
+#endif
         if (!scored) {
             ++stats.num_update_scores_fails;
-        } else if (!state.is_valid_state()) {
-            // dropped: a tree has no leaf left that overlaps the box
         } else if (heuristic->open_isworse(
                    state.open_score(),
                    config.ignore_state_when_worse_than)) {
@@ -863,6 +908,9 @@ Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box
                 + std::to_string(store_.get_mem_size()) + " bytes");
     if (!(config.focal_delta >= 0.0))
         throw std::runtime_error("focal_delta must be >= 0");
+    check_finite(at, "the ensemble");
+    for (const FeatureEnsemble& fe : fes)
+        check_finite(fe.at, "a feature ensemble");
 
     // One rank space for the main ensemble, the FE ensembles and the prune
     // box: the main ensemble's splits on an engineered feature and the
@@ -874,7 +922,7 @@ Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box
     fpmap_.finalize();
     atfp_ = fpmap_.transform(at_);
 
-    // Convert prune_box to fixed precision, and push to leafiter
+    // Convert prune_box to fixed precision
     int feat_id = 0;
     for (const Interval& ival : prune_box) {
         prune_box_.push_back(fpmap_.transform(feat_id++, ival));

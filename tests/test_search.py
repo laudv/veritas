@@ -12,7 +12,7 @@ except ModuleNotFoundError:
     MATPLOTLIB = False
 
 import veritas
-from veritas import AddTree, AddTreeType, Config, HeuristicType, Interval, StopReason, VeritasRobustnessSearch
+from veritas import AddTree, AddTreeType, Config, FeatureEnsemble, HeuristicType, Interval, StopReason, VeritasRobustnessSearch
 
 BPATH = os.path.dirname(__file__)
 
@@ -263,6 +263,28 @@ class TestSearch(unittest.TestCase):
         config = Config(HeuristicType.MULTI_MAX_MAX_OUTPUT_DIFF)
         with self.assertRaisesRegex(RuntimeError, "at least 2 leaf values"):
             config.get_search(at)
+
+    def test_non_finite_leaf_values_rejected(self):
+        # Infinite or NaN leaf values or base scores make the bounds
+        # infinite or NaN: the search refuses them.
+        def stump(value):
+            at = AddTree(1, AddTreeType.REGR)
+            t = at.add_tree()
+            t.split(t.root(), 0, 2)
+            t.set_leaf_value(t.left(t.root()), 0, 1.0)
+            t.set_leaf_value(t.right(t.root()), 0, value)
+            return at
+        config = Config(HeuristicType.MAX_POINTER_OUTPUT)
+        for v in (float("inf"), float("-inf"), float("nan")):
+            with self.assertRaisesRegex(ValueError, "not finite"):
+                config.get_search(stump(v))
+        at = stump(2.0)
+        at.set_base_score(0, float("nan"))
+        with self.assertRaisesRegex(ValueError, "base score is not finite"):
+            config.get_search(at)
+        fe = FeatureEnsemble(stump(float("inf")), 1)
+        with self.assertRaisesRegex(ValueError, "a feature ensemble"):
+            config.get_search(stump(2.0), [], [fe])
 
     def test_img_multiclass_invalidate(self):
         img, X, y, yc, _ = get_img_data()
