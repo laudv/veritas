@@ -374,12 +374,12 @@ static void run_to_completion(Search& s) {
  * checks gscore correctness and completeness only; see compare_optimum for a
  * check that depends on hscore.
  *
- * With `partial`, the pointer search uses partial expansion: its residual
+ * With `partial`, the incremental search uses partial expansion: its residual
  * states must not lose or duplicate solutions. If `ignore_worse_than` is not
  * NaN, both searches ignore the states worse than it.
  */
 static int compare_all_solutions(const AddTree& at, HeuristicType basic_h,
-                                 HeuristicType pointer_h, const char *label,
+                                 HeuristicType incremental_h, const char *label,
                                  bool partial = false,
                                  FloatT ignore_worse_than
                                      = std::numeric_limits<FloatT>::quiet_NaN()) {
@@ -390,41 +390,41 @@ static int compare_all_solutions(const AddTree& at, HeuristicType basic_h,
     auto basic = basic_cfg.get_search(at, {});
     run_to_completion(*basic);
 
-    Config pointer_cfg(pointer_h);
-    pointer_cfg.stop_when_optimal = false;
-    pointer_cfg.partial_expansion = partial;
+    Config incremental_cfg(incremental_h);
+    incremental_cfg.stop_when_optimal = false;
+    incremental_cfg.partial_expansion = partial;
     if (!std::isnan(ignore_worse_than))
-        pointer_cfg.ignore_state_when_worse_than = ignore_worse_than;
-    auto pointer = pointer_cfg.get_search(at, {});
-    run_to_completion(*pointer);
+        incremental_cfg.ignore_state_when_worse_than = ignore_worse_than;
+    auto incremental = incremental_cfg.get_search(at, {});
+    run_to_completion(*incremental);
 
     std::cout << "  " << label << (partial ? " partial" : "")
         << ": basic sols=" << basic->num_solutions()
-        << ", pointer sols=" << pointer->num_solutions()
+        << ", incremental sols=" << incremental->num_solutions()
         << ", steps " << basic->stats.num_steps
-        << " vs " << pointer->stats.num_steps << std::endl;
+        << " vs " << incremental->stats.num_steps << std::endl;
 
-    bool result = basic->num_solutions() == pointer->num_solutions();
+    bool result = basic->num_solutions() == incremental->num_solutions();
     if (!result) {
-        size_t n = std::min(basic->num_solutions(), pointer->num_solutions());
+        size_t n = std::min(basic->num_solutions(), incremental->num_solutions());
         size_t i = 0;
         for (; i < n; ++i)
             if (std::abs(basic->get_solution(i).output
-                         - pointer->get_solution(i).output) >= 1e-6)
+                         - incremental->get_solution(i).output) >= 1e-6)
                 break;
         std::cout << std::setprecision(17) << "  first difference at solution "
             << i << ": " << basic->get_solution(i).output << " (basic)";
-        if (i < pointer->num_solutions())
-            std::cout << " vs " << pointer->get_solution(i).output << " (pointer)";
+        if (i < incremental->num_solutions())
+            std::cout << " vs " << incremental->get_solution(i).output << " (incremental)";
         std::cout << ", threshold " << ignore_worse_than
             << std::setprecision(6) << std::endl;
     }
     for (size_t i = 0; result && i < basic->num_solutions(); ++i) {
         FloatT a = basic->get_solution(i).output;
-        FloatT b = pointer->get_solution(i).output;
+        FloatT b = incremental->get_solution(i).output;
         if (std::abs(a - b) >= 1e-6) {
             std::cout << "  MISMATCH at solution " << i << ": "
-                << a << " (basic) vs " << b << " (pointer)" << std::endl;
+                << a << " (basic) vs " << b << " (incremental)" << std::endl;
             result = false;
         }
     }
@@ -442,31 +442,31 @@ static void run_until_stop(Search& s) {
 /**
  * Run both heuristics with stop_when_optimal = true and compare the optimum.
  * is_optimal() trusts hscore, so an hscore that is too tight (inadmissible)
- * would make the pointer search stop early on a worse solution.
+ * would make the incremental search stop early on a worse solution.
  */
 static int compare_optimum(const AddTree& at, HeuristicType basic_h,
-                           HeuristicType pointer_h, FloatT focal_eps,
+                           HeuristicType incremental_h, FloatT focal_eps,
                            const char *label, bool partial = false) {
     Config basic_cfg(basic_h);
     basic_cfg.focal_eps = focal_eps;
     auto basic = basic_cfg.get_search(at, {});
     run_until_stop(*basic);
 
-    Config pointer_cfg(pointer_h);
-    pointer_cfg.focal_eps = focal_eps;
-    pointer_cfg.partial_expansion = partial;
-    auto pointer = pointer_cfg.get_search(at, {});
-    run_until_stop(*pointer);
+    Config incremental_cfg(incremental_h);
+    incremental_cfg.focal_eps = focal_eps;
+    incremental_cfg.partial_expansion = partial;
+    auto incremental = incremental_cfg.get_search(at, {});
+    run_until_stop(*incremental);
 
-    bool result = basic->is_optimal() && pointer->is_optimal();
+    bool result = basic->is_optimal() && incremental->is_optimal();
     if (result) {
         FloatT a = basic->get_solution(0).output;
-        FloatT b = pointer->get_solution(0).output;
+        FloatT b = incremental->get_solution(0).output;
         result = std::abs(a - b) < 1e-6;
         std::cout << "  " << label << (partial ? " partial" : "")
             << " (eps=" << focal_eps << "): optimum "
-            << a << " (basic) vs " << b << " (pointer), steps "
-            << basic->stats.num_steps << " vs " << pointer->stats.num_steps
+            << a << " (basic) vs " << b << " (incremental), steps "
+            << basic->stats.num_steps << " vs " << incremental->stats.num_steps
             << std::endl;
     }
 
@@ -474,24 +474,24 @@ static int compare_optimum(const AddTree& at, HeuristicType basic_h,
     return result;
 }
 
-static int compare_pointer(const AddTree& at, const char *label) {
-    std::string lmax = std::string(label) + " max pointer";
-    std::string lmin = std::string(label) + " min pointer";
+static int compare_incremental(const AddTree& at, const char *label) {
+    std::string lmax = std::string(label) + " max incremental";
+    std::string lmin = std::string(label) + " min incremental";
     int result = 1;
     for (bool partial : {false, true}) {
         result = result
             && compare_all_solutions(at, HeuristicType::MAX_OUTPUT,
-                    HeuristicType::MAX_POINTER_OUTPUT, lmax.c_str(), partial)
+                    HeuristicType::MAX_INCREMENTAL_OUTPUT, lmax.c_str(), partial)
             && compare_all_solutions(at, HeuristicType::MIN_OUTPUT,
-                    HeuristicType::MIN_POINTER_OUTPUT, lmin.c_str(), partial)
+                    HeuristicType::MIN_INCREMENTAL_OUTPUT, lmin.c_str(), partial)
             ;
         for (FloatT eps : {0.8, 1.0}) {
             result = result
                 && compare_optimum(at, HeuristicType::MAX_OUTPUT,
-                        HeuristicType::MAX_POINTER_OUTPUT, eps, lmax.c_str(),
+                        HeuristicType::MAX_INCREMENTAL_OUTPUT, eps, lmax.c_str(),
                         partial)
                 && compare_optimum(at, HeuristicType::MIN_OUTPUT,
-                        HeuristicType::MIN_POINTER_OUTPUT, eps, lmin.c_str(),
+                        HeuristicType::MIN_INCREMENTAL_OUTPUT, eps, lmin.c_str(),
                         partial)
                 ;
         }
@@ -499,14 +499,14 @@ static int compare_pointer(const AddTree& at, const char *label) {
 
     // Partial expansion with a threshold: the residual states are ignored
     // too, but no solution better than the threshold may be lost. The
-    // threshold lies halfway between the median solution output of the
-    // basic search and the next distinct one: the pointer search sums gscore
-    // in a different order, so a threshold equal to a solution's output
-    // could ignore that solution in one search but not in the other.
+    // threshold lies halfway between the median solution output of the basic
+    // search and the next distinct one: the incremental search sums gscore in
+    // a different order, so a threshold equal to a solution's output could
+    // ignore that solution in one search but not in the other.
     for (HeuristicType h : {HeuristicType::MAX_OUTPUT, HeuristicType::MIN_OUTPUT}) {
         HeuristicType ph = h == HeuristicType::MAX_OUTPUT
-            ? HeuristicType::MAX_POINTER_OUTPUT
-            : HeuristicType::MIN_POINTER_OUTPUT;
+            ? HeuristicType::MAX_INCREMENTAL_OUTPUT
+            : HeuristicType::MIN_INCREMENTAL_OUTPUT;
         Config cfg(h);
         cfg.stop_when_optimal = false;
         auto s = cfg.get_search(at, {});
@@ -517,7 +517,7 @@ static int compare_pointer(const AddTree& at, const char *label) {
                 && std::abs(s->get_solution(i+1).output - median) < 1e-6)
             ++i;
         if (i + 1 == s->num_solutions())
-            throw std::runtime_error("compare_pointer: no threshold");
+            throw std::runtime_error("compare_incremental: no threshold");
         FloatT threshold = 0.5 * (median + s->get_solution(i+1).output);
         result = result && compare_all_solutions(at, h, ph,
                 h == HeuristicType::MAX_OUTPUT ? lmax.c_str() : lmin.c_str(),
@@ -526,21 +526,21 @@ static int compare_pointer(const AddTree& at, const char *label) {
     return result;
 }
 
-int test_pointer_simple() {
+int test_incremental_simple() {
     AddTree at = get_simple_addtree1();
-    int result = compare_pointer(at, "simple");
-    std::cout << "test_pointer_simple " << result << std::endl;
+    int result = compare_incremental(at, "simple");
+    std::cout << "test_incremental_simple " << result << std::endl;
     return result;
 }
 
-int test_pointer_consistency(const char *filename) {
+int test_incremental_consistency(const char *filename) {
     std::cout << "\n\n===========================\n\n";
     AddTree at_mult = read_addtree(filename);
     AddTree at = at_mult.make_singleclass(0);
 
-    int result = compare_pointer(at, "real model");
+    int result = compare_incremental(at, "real model");
 
-    std::cout << "test_pointer_consistency " << filename << " " << result << std::endl;
+    std::cout << "test_incremental_consistency " << filename << " " << result << std::endl;
     return result;
 }
 
@@ -557,10 +557,10 @@ static bool close(FloatT a, FloatT b, FloatT tol) {
 
 /**
  * IncrementalOutputHeuristic computes the same bounds as
- * BasicOutputHeuristic, so the searches must visit the same states: step
- * them side by side and compare after every step. The pointer heuristic sums its scores in a
- * different order (gscore in resolution order, hscore incrementally), hence
- * the tolerance `tol`.
+ * BasicOutputHeuristic, so the searches must visit the same states: step them
+ * side by side and compare after every step. The incremental heuristic sums
+ * its scores in a different order (gscore in resolution order, hscore
+ * incrementally), hence the tolerance `tol`.
  *
  * States whose bounds are exactly equal in one search can differ in the last
  * bits in the other, so the two may pop the states of such a tie group in a
@@ -573,8 +573,9 @@ static bool close(FloatT a, FloatT b, FloatT tol) {
  * other one.
  *
  * If `ignore_worse_than` is not NaN, both searches ignore the states worse
- * than it, and they must ignore the same states: the pointer heuristic skips
- * them before they are constructed (early cutoff), the basic heuristic after.
+ * than it, and they must ignore the same states: the incremental heuristic
+ * skips them before they are constructed (early cutoff), the basic heuristic
+ * after.
  */
 static int compare_lockstep(const AddTree& at, HeuristicType basic_h,
                             HeuristicType other_h, const FlatBox& prune_box,
@@ -674,14 +675,14 @@ static int compare_lockstep_all(const AddTree& at, const FlatBox& prune_box,
                                 const char *label) {
     int result = 1;
     for (FloatT eps : {0.8, 1.0}) {
-        std::string lmax = std::string(label) + " max pointer";
-        std::string lmin = std::string(label) + " min pointer";
+        std::string lmax = std::string(label) + " max incremental";
+        std::string lmin = std::string(label) + " min incremental";
         result = result
             && compare_lockstep(at, HeuristicType::MAX_OUTPUT,
-                    HeuristicType::MAX_POINTER_OUTPUT, prune_box, eps, 1e-9,
+                    HeuristicType::MAX_INCREMENTAL_OUTPUT, prune_box, eps, 1e-9,
                     lmax.c_str())
             && compare_lockstep(at, HeuristicType::MIN_OUTPUT,
-                    HeuristicType::MIN_POINTER_OUTPUT, prune_box, eps, 1e-9,
+                    HeuristicType::MIN_INCREMENTAL_OUTPUT, prune_box, eps, 1e-9,
                     lmin.c_str())
             ;
     }
@@ -713,33 +714,33 @@ static void add_complete_tree(AddTree& at, int depth) {
 
 /**
  * All trees of the test models have at most 255 leaves, so they use 8-bit
- * pointers. Add a tree with 512 leaves to force 16-bit pointers.
+ * leaf ranks. Add a tree with 512 leaves to force 16-bit leaf ranks.
  */
-int test_pointer_wide(const char *filename) {
+int test_incremental_wide(const char *filename) {
     std::cout << "\n\n===========================\n\n";
     AddTree at = read_addtree(filename).make_singleclass(0);
     add_complete_tree(at, 9);
     if (at[at.size()-1].num_leaves() <= 255)
-        throw std::runtime_error("test_pointer_wide: tree too small");
+        throw std::runtime_error("test_incremental_wide: tree too small");
 
     int result = 1;
     for (FloatT eps : {0.8, 1.0}) {
         result = result
             && compare_lockstep(at, HeuristicType::MAX_OUTPUT,
-                    HeuristicType::MAX_POINTER_OUTPUT, {}, eps, 1e-9, "max pointer 16-bit")
+                    HeuristicType::MAX_INCREMENTAL_OUTPUT, {}, eps, 1e-9, "max incremental 16-bit")
             && compare_lockstep(at, HeuristicType::MIN_OUTPUT,
-                    HeuristicType::MIN_POINTER_OUTPUT, {}, eps, 1e-9, "min pointer 16-bit")
+                    HeuristicType::MIN_INCREMENTAL_OUTPUT, {}, eps, 1e-9, "min incremental 16-bit")
             && compare_optimum(at, HeuristicType::MAX_OUTPUT,
-                    HeuristicType::MAX_POINTER_OUTPUT, eps, "max pointer 16-bit", true)
+                    HeuristicType::MAX_INCREMENTAL_OUTPUT, eps, "max incremental 16-bit", true)
             && compare_optimum(at, HeuristicType::MIN_OUTPUT,
-                    HeuristicType::MIN_POINTER_OUTPUT, eps, "min pointer 16-bit", true)
+                    HeuristicType::MIN_INCREMENTAL_OUTPUT, eps, "min incremental 16-bit", true)
             ;
     }
-    std::cout << "test_pointer_wide " << filename << " " << result << std::endl;
+    std::cout << "test_incremental_wide " << filename << " " << result << std::endl;
     return result;
 }
 
-int test_pointer_lockstep(const char *filename) {
+int test_incremental_lockstep(const char *filename) {
     std::cout << "\n\n===========================\n\n";
     AddTree at = read_addtree(filename).make_singleclass(0);
 
@@ -766,37 +767,37 @@ int test_pointer_lockstep(const char *filename) {
         && compare_lockstep_all(at, {}, "no prune box")
         && compare_lockstep_all(at, prune_box, "prune box")
         ;
-    std::cout << "test_pointer_lockstep " << filename << " " << result << std::endl;
+    std::cout << "test_incremental_lockstep " << filename << " " << result << std::endl;
     return result;
 }
 
 /**
- * Early cutoff (the pointer heuristic's child_bound): with
- * ignore_state_when_worse_than set, the pointer search must still ignore the
- * same states as the basic search (compare_lockstep). The threshold is
+ * Early cutoff (the incremental heuristic's child_bound): with
+ * ignore_state_when_worse_than set, the incremental search must still ignore
+ * the same states as the basic search (compare_lockstep). The threshold is
  * placed on the worse side of the optimum, at a fraction of the root bound's
  * distance to it, so that states are ignored, but solutions are still found.
  *
- * The cutoff must actually happen: the pointer search ignores some children
- * before scoring them (stats.num_states_cut_off), the basic search, which
- * has no child_bound, none.
+ * The cutoff must actually happen: the incremental search ignores some
+ * children before scoring them (stats.num_states_cut_off), the basic search,
+ * which has no child_bound, none.
  */
-int test_pointer_cutoff(const char *filename) {
+int test_incremental_cutoff(const char *filename) {
     std::cout << "\n\n===========================\n\n";
     AddTree at = read_addtree(filename).make_singleclass(0);
 
     int result = 1;
     for (HeuristicType h : {HeuristicType::MAX_OUTPUT, HeuristicType::MIN_OUTPUT}) {
         HeuristicType ph = h == HeuristicType::MAX_OUTPUT
-            ? HeuristicType::MAX_POINTER_OUTPUT
-            : HeuristicType::MIN_POINTER_OUTPUT;
+            ? HeuristicType::MAX_INCREMENTAL_OUTPUT
+            : HeuristicType::MIN_INCREMENTAL_OUTPUT;
 
         Config cfg(h);
         auto s = cfg.get_search(at, {});
         FloatT root = s->current_bounds().top_of_open;
         run_until_stop(*s);
         if (!s->is_optimal())
-            throw std::runtime_error("test_pointer_cutoff: no optimum");
+            throw std::runtime_error("test_incremental_cutoff: no optimum");
         FloatT opt = s->get_solution(0).output;
 
         for (FloatT frac : {0.1, 0.5}) {
@@ -820,7 +821,7 @@ int test_pointer_cutoff(const char *filename) {
         };
         Statistics sb = run(h), sp = run(ph);
         std::cout << "  cut off / ignored: basic " << sb.num_states_cut_off
-            << " / " << sb.num_states_ignored << ", pointer "
+            << " / " << sb.num_states_ignored << ", incremental "
             << sp.num_states_cut_off << " / " << sp.num_states_ignored
             << std::endl;
         result = result && sb.num_states_cut_off == 0
@@ -828,7 +829,7 @@ int test_pointer_cutoff(const char *filename) {
             && sp.num_states_cut_off <= sp.num_states_ignored;
     }
 
-    std::cout << "test_pointer_cutoff " << filename << " " << result << std::endl;
+    std::cout << "test_incremental_cutoff " << filename << " " << result << std::endl;
     return result;
 }
 
@@ -842,8 +843,8 @@ int test_focal_visits(const char *filename) {
     AddTree at = read_addtree(filename).make_singleclass(0);
 
     int result = 1;
-    for (HeuristicType h : {HeuristicType::MAX_POINTER_OUTPUT,
-                            HeuristicType::MIN_POINTER_OUTPUT,
+    for (HeuristicType h : {HeuristicType::MAX_INCREMENTAL_OUTPUT,
+                            HeuristicType::MIN_INCREMENTAL_OUTPUT,
                             HeuristicType::MAX_OUTPUT}) {
         Config c(h);
         c.focal_eps = 0.5;
@@ -883,10 +884,10 @@ int test_focal_delta(const char *filename) {
     AddTree at = read_addtree(filename).make_singleclass(0);
 
     int result = 1;
-    for (HeuristicType h : {HeuristicType::MAX_POINTER_OUTPUT,
-                            HeuristicType::MIN_POINTER_OUTPUT,
+    for (HeuristicType h : {HeuristicType::MAX_INCREMENTAL_OUTPUT,
+                            HeuristicType::MIN_INCREMENTAL_OUTPUT,
                             HeuristicType::MAX_OUTPUT}) {
-        bool is_max = h != HeuristicType::MIN_POINTER_OUTPUT;
+        bool is_max = h != HeuristicType::MIN_INCREMENTAL_OUTPUT;
 
         Config best_first(h);
         best_first.focal_eps = 1.0;
@@ -933,7 +934,7 @@ int test_focal_delta(const char *filename) {
     return result;
 }
 
-/** Only the pointer heuristics support Config::partial_expansion. */
+/** Only the incremental heuristics support Config::partial_expansion. */
 int test_partial_expansion_unsupported() {
     AddTree at = get_simple_addtree1();
     int result = 1;
@@ -1068,16 +1069,16 @@ int main_search() {
         && test_multiclass("rf-img-multiclass.json")
         && test_heuristic_consistency("xgb-img-multiclass.json")
         && test_heuristic_consistency("rf-img-multiclass.json")
-        && test_pointer_simple()
-        && test_pointer_consistency("xgb-img-multiclass.json")
-        && test_pointer_consistency("rf-img-multiclass.json")
+        && test_incremental_simple()
+        && test_incremental_consistency("xgb-img-multiclass.json")
+        && test_incremental_consistency("rf-img-multiclass.json")
         && test_solution_order("xgb-img-multiclass.json")
         && test_solution_order("rf-img-multiclass.json")
-        && test_pointer_lockstep("xgb-img-multiclass.json")
-        && test_pointer_lockstep("rf-img-multiclass.json")
-        && test_pointer_wide("xgb-img-multiclass.json")
-        && test_pointer_cutoff("xgb-img-multiclass.json")
-        && test_pointer_cutoff("rf-img-multiclass.json")
+        && test_incremental_lockstep("xgb-img-multiclass.json")
+        && test_incremental_lockstep("rf-img-multiclass.json")
+        && test_incremental_wide("xgb-img-multiclass.json")
+        && test_incremental_cutoff("xgb-img-multiclass.json")
+        && test_incremental_cutoff("rf-img-multiclass.json")
         && test_partial_expansion_unsupported()
         && test_focal_visits("xgb-img-multiclass.json")
         && test_focal_visits("rf-img-multiclass.json")

@@ -9,9 +9,9 @@ cost. Each search is repeated --repeats times; `time` is the fastest run,
 
 The *_cut settings set Config.ignore_state_when_worse_than to
 `out - CUT_FRAC * (root - out)`, with `out` the output and `root` the root
-bound of the "pointer" search of the same point and direction: a threshold
+bound of the "incremental" search of the same point and direction: a threshold
 on the worse side of the optimum, so that states are ignored (with the
-pointer heuristic mostly before they are scored, the early cutoff) and the
+incremental heuristic mostly before they are scored, the early cutoff) and the
 optimum is still found. `ignored` and `cut_off` are the
 stats.num_states_ignored and stats.num_states_cut_off of the search.
 
@@ -38,25 +38,25 @@ from veritas import Config, FeatureEnsemble, HeuristicType, Interval
 DETERMINISTIC = ["steps", "solutions", "output", "status"]
 
 # name -> (heuristic per direction, focal_eps, partial_expansion, cut)
-# The *_cut settings need "pointer" to run before them (see run_all).
+# The *_cut settings need "incremental" to run before them (see run_all).
 SETTINGS = {
     "basic": ({"max": HeuristicType.MAX_OUTPUT,
                "min": HeuristicType.MIN_OUTPUT}, 1.0, False, False),
-    "pointer": ({"max": HeuristicType.MAX_POINTER_OUTPUT,
-                 "min": HeuristicType.MIN_POINTER_OUTPUT}, 1.0, False, False),
-    "pointer_partial": ({"max": HeuristicType.MAX_POINTER_OUTPUT,
-                         "min": HeuristicType.MIN_POINTER_OUTPUT},
+    "incremental": ({"max": HeuristicType.MAX_INCREMENTAL_OUTPUT,
+                 "min": HeuristicType.MIN_INCREMENTAL_OUTPUT}, 1.0, False, False),
+    "incremental_partial": ({"max": HeuristicType.MAX_INCREMENTAL_OUTPUT,
+                         "min": HeuristicType.MIN_INCREMENTAL_OUTPUT},
                         1.0, True, False),
-    "pointer_focal": ({"max": HeuristicType.MAX_POINTER_OUTPUT,
-                       "min": HeuristicType.MIN_POINTER_OUTPUT},
+    "incremental_focal": ({"max": HeuristicType.MAX_INCREMENTAL_OUTPUT,
+                       "min": HeuristicType.MIN_INCREMENTAL_OUTPUT},
                       0.8, False, False),
     "basic_cut": ({"max": HeuristicType.MAX_OUTPUT,
                    "min": HeuristicType.MIN_OUTPUT}, 1.0, False, True),
-    "pointer_cut": ({"max": HeuristicType.MAX_POINTER_OUTPUT,
-                     "min": HeuristicType.MIN_POINTER_OUTPUT},
+    "incremental_cut": ({"max": HeuristicType.MAX_INCREMENTAL_OUTPUT,
+                     "min": HeuristicType.MIN_INCREMENTAL_OUTPUT},
                     1.0, False, True),
-    "pointer_focal_cut": ({"max": HeuristicType.MAX_POINTER_OUTPUT,
-                           "min": HeuristicType.MIN_POINTER_OUTPUT},
+    "incremental_focal_cut": ({"max": HeuristicType.MAX_INCREMENTAL_OUTPUT,
+                           "min": HeuristicType.MIN_INCREMENTAL_OUTPUT},
                           0.8, False, True),
 }
 CUT_FRAC = 0.1
@@ -126,12 +126,12 @@ def run_all(args):
                 threshold = None
                 for sname, (hs, eps, partial, cut) in SETTINGS.items():
                     if cut and threshold is None:
-                        continue  # the pointer search found no solution
+                        continue  # the incremental search found no solution
                     rs = [run_once(at, fes, box, hs[d], eps, partial,
                                    threshold if cut else None,
                                    args.max_steps)
                           for _ in range(args.repeats)]
-                    if sname == "pointer" and rs[0]["solutions"] > 0:
+                    if sname == "incremental" and rs[0]["solutions"] > 0:
                         out, root = rs[0]["out"], rs[0]["root"]
                         threshold = out - CUT_FRAC * (root - out)
                     times = [r["time"] for r in rs]

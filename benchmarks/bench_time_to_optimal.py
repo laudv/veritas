@@ -1,4 +1,4 @@
-"""Time to optimum: MAX/MIN_OUTPUT vs MAX/MIN_POINTER_OUTPUT.
+"""Time to optimum: MAX/MIN_OUTPUT vs MAX/MIN_INCREMENTAL_OUTPUT.
 
 Models are sklearn RFs (`--model rf`) or XGBoost regressors (`--model xgb`).
 Task: find the max (min) ensemble output within an L-inf box of the given radius
@@ -24,9 +24,9 @@ from veritas import Config, HeuristicType, Interval, StopReason
 # The first heuristic per direction is the baseline for `same_opt`.
 HEURISTICS = {
     "max": {"basic": HeuristicType.MAX_OUTPUT,
-            "pointer": HeuristicType.MAX_POINTER_OUTPUT},
+            "incremental": HeuristicType.MAX_INCREMENTAL_OUTPUT},
     "min": {"basic": HeuristicType.MIN_OUTPUT,
-            "pointer": HeuristicType.MIN_POINTER_OUTPUT},
+            "incremental": HeuristicType.MIN_INCREMENTAL_OUTPUT},
 }
 
 

@@ -70,7 +70,7 @@ class TestMulticlass(unittest.TestCase):
                 at = model(seed)
                 ys = brute_force(at)
                 expected = (ys[:, 0] - ys[:, 1:].min(axis=1)).max()
-                opts = run_contrast(at, HeuristicType.MAX_POINTER_OUTPUT)
+                opts = run_contrast(at, HeuristicType.MAX_INCREMENTAL_OUTPUT)
                 self.assertEqual(sorted(opts), [1, 2, 3])
                 self.assertAlmostEqual(max(opts.values()), expected)
 
@@ -82,14 +82,14 @@ class TestMulticlass(unittest.TestCase):
                 at = model(seed)
                 ys = brute_force(at)
                 expected = (ys[:, 0] - ys[:, 1:].max(axis=1)).min()
-                opts = run_contrast(at, HeuristicType.MIN_POINTER_OUTPUT)
+                opts = run_contrast(at, HeuristicType.MIN_INCREMENTAL_OUTPUT)
                 self.assertEqual(sorted(opts), [1, 2, 3])
                 self.assertAlmostEqual(min(opts.values()), expected)
 
     def test_contrast_searches_invalid(self):
         """A single-class ensemble, or a class out of range."""
         at = model(0)
-        config = Config(HeuristicType.MAX_POINTER_OUTPUT)
+        config = Config(HeuristicType.MAX_INCREMENTAL_OUTPUT)
         with self.assertRaises(ValueError):
             veritas.contrast_searches(config, at.make_singleclass(0))
         with self.assertRaises(ValueError):

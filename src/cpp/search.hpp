@@ -29,8 +29,8 @@ namespace veritas {
 enum class HeuristicType {
     MAX_OUTPUT,
     MIN_OUTPUT,
-    MAX_POINTER_OUTPUT,
-    MIN_POINTER_OUTPUT,
+    MAX_INCREMENTAL_OUTPUT,
+    MIN_INCREMENTAL_OUTPUT,
 
     MULTI_MAX_MAX_OUTPUT_DIFF,
 };
@@ -92,7 +92,7 @@ struct Config {
     size_t max_focal_size = 1000;
 
     /**
-     * [MAX/MIN_POINTER_OUTPUT only] Partial expansion: expand a state into
+     * [MAX/MIN_INCREMENTAL_OUTPUT only] Partial expansion: expand a state into
      * the children of only the best leaves of its expansion tree, and put the
      * state back on open for the remaining leaves (see
      * IncrementalOutputHeuristic::expand_partial). Children that are never

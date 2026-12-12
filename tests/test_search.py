@@ -274,7 +274,7 @@ class TestSearch(unittest.TestCase):
             t.set_leaf_value(t.left(t.root()), 0, 1.0)
             t.set_leaf_value(t.right(t.root()), 0, value)
             return at
-        config = Config(HeuristicType.MAX_POINTER_OUTPUT)
+        config = Config(HeuristicType.MAX_INCREMENTAL_OUTPUT)
         for v in (float("inf"), float("-inf"), float("nan")):
             with self.assertRaisesRegex(ValueError, "not finite"):
                 config.get_search(stump(v))

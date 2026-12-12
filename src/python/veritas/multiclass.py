@@ -22,7 +22,7 @@ def contrast_searches(config, at, prune_box=None, cls=0):
     if `cls != 0`).
 
     :param config: the Config of every search; its heuristic must be a
-        single-output heuristic, such as MAX_POINTER_OUTPUT.
+        single-output heuristic, such as MAX_INCREMENTAL_OUTPUT.
     :param at: an AddTree with one leaf value per class.
     :param prune_box: the prune box of every search.
     :param cls: the class whose output the other classes are subtracted from.

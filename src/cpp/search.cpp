@@ -216,7 +216,8 @@ public:
         if (config.max_memory < get_allocated_memory_())
             throw std::runtime_error("max_memory too low");
         if (config.partial_expansion && !HAS_EXPAND_PARTIAL)
-            throw std::runtime_error("partial_expansion needs a pointer heuristic");
+            throw std::runtime_error(
+                "partial_expansion needs MAX/MIN_INCREMENTAL_OUTPUT");
         init_();
     }
 
@@ -835,11 +836,11 @@ static auto visit_heuristic(HeuristicType h, F&& f, const AddTree *at = nullptr)
         return f(HeuristicTag<MaxBasicOutputHeuristic>{});
     case HeuristicType::MIN_OUTPUT:
         return f(HeuristicTag<MinBasicOutputHeuristic>{});
-    case HeuristicType::MAX_POINTER_OUTPUT:
+    case HeuristicType::MAX_INCREMENTAL_OUTPUT:
         if (small_trees)
             return f(HeuristicTag<MaxIncrementalOutputHeuristic<uint8_t>>{});
         return f(HeuristicTag<MaxIncrementalOutputHeuristic<uint16_t>>{});
-    case HeuristicType::MIN_POINTER_OUTPUT:
+    case HeuristicType::MIN_INCREMENTAL_OUTPUT:
         if (small_trees)
             return f(HeuristicTag<MinIncrementalOutputHeuristic<uint8_t>>{});
         return f(HeuristicTag<MinIncrementalOutputHeuristic<uint16_t>>{});

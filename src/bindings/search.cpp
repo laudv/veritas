@@ -17,10 +17,10 @@ void init_search(py::module &m) {
         ; // StopReason
 
     py::enum_<HeuristicType>(m, "HeuristicType")
-        .value("MAX_OUTPUT",          HeuristicType::MAX_OUTPUT)
-        .value("MIN_OUTPUT",          HeuristicType::MIN_OUTPUT)
-        .value("MAX_POINTER_OUTPUT", HeuristicType::MAX_POINTER_OUTPUT)
-        .value("MIN_POINTER_OUTPUT", HeuristicType::MIN_POINTER_OUTPUT)
+        .value("MAX_OUTPUT", HeuristicType::MAX_OUTPUT)
+        .value("MIN_OUTPUT", HeuristicType::MIN_OUTPUT)
+        .value("MAX_INCREMENTAL_OUTPUT", HeuristicType::MAX_INCREMENTAL_OUTPUT)
+        .value("MIN_INCREMENTAL_OUTPUT", HeuristicType::MIN_INCREMENTAL_OUTPUT)
 
         .value("MULTI_MAX_MAX_OUTPUT_DIFF", HeuristicType::MULTI_MAX_MAX_OUTPUT_DIFF)
         ; // HeuristicType

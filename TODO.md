@@ -170,8 +170,9 @@
   meaningful zero. Benchmark focal search by the gap over time, not by the
   time to a proof.
 - [ ] Some XGBoost instances (depth 6, 500 trees, radius 0.1) run at
-  100-250 us/step with `MAX/MIN_POINTER_OUTPUT` (same before and after the
-  above). Instrumented, two independent costs:
+  100-250 us/step with `MAX/MIN_INCREMENTAL_OUTPUT` (then
+  `MAX/MIN_POINTER_OUTPUT`; same before and after the above).
+  Instrumented, two independent costs:
   - `pop_from_focal_`: 500-2100 open states visited per step, 55-215
     us/step. Fixed: `max_focal_size` bounded the focal *frontier*, which
     grows by at most one per visit, so the cap triggered only after at
@@ -255,7 +256,7 @@
     lose different amounts of bound; a per-tree average costs O(T) memory
     overall, not per state. (Estimating the unresolved trees by a statistic
     of their reachable leaves instead, e.g. the mean, would bring back the
-    O(T*L) per-state cost the pointer heuristic removed.)
+    O(T*L) per-state cost the incremental heuristic removed.)
   - Concrete probe (primal heuristic, as in branch-and-bound): evaluate the
     ensemble at one point p in the state's box; the score is that
     achievable value. Resolved trees' leaves contain the whole box, so this
@@ -360,7 +361,7 @@ BMI does not match their height and weight.
   ensembles for every kept child whose main trees are all resolved
   (`SearchImpl::split_derived_if_unrealizable_`). Pointer-style
   sorted min/max leaf pointers per FE tree would make this incremental; this
-  is the next bottleneck with the pointer heuristic once FE ensembles are
+  is the next bottleneck with the incremental heuristic once FE ensembles are
   large.
 - [ ] Not tested with the multiclass heuristic (MULTI_MAX_MAX_OUTPUT_DIFF):
   tests/test_feature_ensembles.py covers basic and pointer only. The

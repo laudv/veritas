@@ -23,10 +23,10 @@ except ModuleNotFoundError:
 ALL_HEURISTICS = [
     (HeuristicType.MAX_OUTPUT, False),
     (HeuristicType.MIN_OUTPUT, False),
-    (HeuristicType.MAX_POINTER_OUTPUT, False),
-    (HeuristicType.MIN_POINTER_OUTPUT, False),
-    (HeuristicType.MAX_POINTER_OUTPUT, True),
-    (HeuristicType.MIN_POINTER_OUTPUT, True),
+    (HeuristicType.MAX_INCREMENTAL_OUTPUT, False),
+    (HeuristicType.MIN_INCREMENTAL_OUTPUT, False),
+    (HeuristicType.MAX_INCREMENTAL_OUTPUT, True),
+    (HeuristicType.MIN_INCREMENTAL_OUTPUT, True),
 ]
 
 
@@ -145,7 +145,7 @@ class TestFeatureEnsemblesBMI(unittest.TestCase):
 
     def check_query(self, box):
         true_max, _ = brute_force(self.M, self.fes, 3, box)
-        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_POINTER_OUTPUT):
+        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_INCREMENTAL_OUTPUT):
             s, r = run_search(self.M, self.fes, h, box, 4)
             self.assertEqual(r, StopReason.OPTIMAL)
             sol = s.get_solution(0)
@@ -186,7 +186,7 @@ class TestFeatureEnsemblesBMI(unittest.TestCase):
         threshold = np.log(0.1 / 0.9)  # p = 10%
         true_max, _ = brute_force(self.M, self.fes, 3, box)
         self.assertLess(true_max, threshold)
-        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_POINTER_OUTPUT):
+        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_INCREMENTAL_OUTPUT):
             s, r = run_search(self.M, self.fes, h, box, 4, ignore_state_when_worse_than=threshold)
             self.assertEqual(r, StopReason.NO_MORE_OPEN)
             self.assertEqual(s.num_solutions(), 0)
@@ -234,22 +234,22 @@ class TestFeatureEnsemblesRandom(unittest.TestCase):
                         expected = true_max if is_max(h) else true_min
                         self.assertAlmostEqual(s.get_solution(0).output, expected, places=9)
                         steps[(h, partial)] = s.stats.num_steps
-                # Basic and Pointer expand the same states.
+                # Basic and Incremental expand the same states.
                 self.assertEqual(steps[(HeuristicType.MAX_OUTPUT, False)],
-                                 steps[(HeuristicType.MAX_POINTER_OUTPUT, False)])
+                                 steps[(HeuristicType.MAX_INCREMENTAL_OUTPUT, False)])
                 self.assertEqual(steps[(HeuristicType.MIN_OUTPUT, False)],
-                                 steps[(HeuristicType.MIN_POINTER_OUTPUT, False)])
+                                 steps[(HeuristicType.MIN_INCREMENTAL_OUTPUT, False)])
 
     def test_lockstep(self):
-        """Basic and Pointer compute the same bounds, so with FE ensembles
+        """Basic and Incremental compute the same bounds, so with FE ensembles
         too they must expand the same states: compare them after every
         step, with best-first and focal search, with and without an ignore
-        threshold (Pointer's early cutoff). The chain case splits on FE
+        threshold (Incremental's early cutoff). The chain case splits on FE
         trees whose root paths constrain a feature twice. States whose
         bounds tie may be popped in a different order (see check_lockstep
         and compare_lockstep in test_search.cpp).
 
-        A child that Pointer cuts off is never propagated, so it is counted
+        A child that Incremental cuts off is never propagated, so it is counted
         as ignored where Basic may count it as FE-infeasible: only the sum
         of the two counts must match."""
         num_cut_off = 0
@@ -258,9 +258,9 @@ class TestFeatureEnsemblesRandom(unittest.TestCase):
                 M, fes = self.models(seed, chain)
                 true_max, true_min = brute_force(M, fes, self.NUM_INPUTS, {})
                 for d in ("max", "min"):
-                    hb, hp = ((HeuristicType.MAX_OUTPUT, HeuristicType.MAX_POINTER_OUTPUT)
+                    hb, hp = ((HeuristicType.MAX_OUTPUT, HeuristicType.MAX_INCREMENTAL_OUTPUT)
                               if d == "max" else
-                              (HeuristicType.MIN_OUTPUT, HeuristicType.MIN_POINTER_OUTPUT))
+                              (HeuristicType.MIN_OUTPUT, HeuristicType.MIN_INCREMENTAL_OUTPUT))
                     opt = true_max if d == "max" else true_min
                     for eps in (1.0, 0.8):
                         for frac in (None, 0.5):
@@ -286,12 +286,12 @@ class TestFeatureEnsemblesRandom(unittest.TestCase):
             threshold = opt - frac * (root - opt)
         sb = self.lockstep_search(M, fes, hb, eps, threshold)
         sp = self.lockstep_search(M, fes, hp, eps, threshold)
-        # Pointer sums gscore in a different order; atleast is -inf or inf
+        # Incremental sums gscore in a different order; atleast is -inf or inf
         # before the first solution.
         close = lambda a, b: a == b or abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
         # The bound of the state popped next must match after every step;
         # the counts only when neither search is inside a tie group (the
-        # next state's bound differs from the popped one's): Pointer's
+        # next state's bound differs from the popped one's): Incremental's
         # bounds differ from Basic's in the last bits, so it may pop tied
         # states in another order. A search that stops inside a tie group
         # waits for the other one.
@@ -368,7 +368,7 @@ class TestFeatureEnsemblesSmall(unittest.TestCase):
         t.split(t.root(), 0, 5.0)
         t.set_leaf_value(t.left(t.root()), 0, 100.0)
         t.set_leaf_value(t.right(t.root()), 0, 0.0)
-        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_POINTER_OUTPUT):
+        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_INCREMENTAL_OUTPUT):
             s, _ = run_search(M, [(E, 1)], h)
             self.assertEqual(s.get_solution(0).output, 100.0)  # x < 5, e = 1
             s, _ = run_search(M, [], h)
@@ -378,7 +378,7 @@ class TestFeatureEnsemblesSmall(unittest.TestCase):
         """E's outputs lie in [1, 3]: a prune box with e >= 4 is empty."""
         E = self.stump(0, 5.0, 1.0, 3.0)
         M = self.stump(1, 4.0, 0.0, 10.0)
-        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_POINTER_OUTPUT):
+        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_INCREMENTAL_OUTPUT):
             s, r = run_search(M, [(E, 1)], h, {1: (4.0, np.inf)}, 2)
             self.assertEqual(r, StopReason.NO_MORE_OPEN)
             self.assertEqual(s.num_solutions(), 0)
@@ -388,8 +388,8 @@ class TestFeatureEnsemblesSmall(unittest.TestCase):
         """An FE ensemble whose feature nothing reads changes nothing."""
         E = self.stump(0, 5.0, 1.0, 3.0)
         M = self.stump(0, 2.0, 0.0, 10.0)
-        s0, _ = run_search(M, [], HeuristicType.MAX_POINTER_OUTPUT)
-        s1, _ = run_search(M, [(E, 7)], HeuristicType.MAX_POINTER_OUTPUT)
+        s0, _ = run_search(M, [], HeuristicType.MAX_INCREMENTAL_OUTPUT)
+        s1, _ = run_search(M, [(E, 7)], HeuristicType.MAX_INCREMENTAL_OUTPUT)
         self.assertEqual(s0.get_solution(0).output, s1.get_solution(0).output)
         self.assertEqual(s0.stats.num_steps, s1.stats.num_steps)
 

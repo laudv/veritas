@@ -51,14 +51,14 @@ int test_memory1() {
 }
 
 /**
- * The pointer heuristic's per-state payload shares the max_memory budget with
- * the boxes, and get_used_memory() counts both. The basic and pointer
- * searches visit the same states and store the same boxes, so after the same
- * number of steps, the pointer search must report more memory than the basic
- * search (its payload), and at OUT_OF_MEMORY, boxes and payload together must
- * fit in max_memory.
+ * The incremental heuristic's per-state payload shares the max_memory budget
+ * with the boxes, and get_used_memory() counts both. The basic and
+ * incremental searches visit the same states and store the same boxes, so
+ * after the same number of steps, the incremental search must report more
+ * memory than the basic search (its payload), and at OUT_OF_MEMORY, boxes and
+ * payload together must fit in max_memory.
  */
-int test_memory_pointer() {
+int test_memory_incremental() {
     AddTree at = read_addtree("rf-img-multiclass.json").make_singleclass(0);
 
     auto get_search = [&](HeuristicType h) {
@@ -69,27 +69,27 @@ int test_memory_pointer() {
         return config.get_search(at, {});
     };
 
-    auto pointer = get_search(HeuristicType::MAX_POINTER_OUTPUT);
+    auto incremental = get_search(HeuristicType::MAX_INCREMENTAL_OUTPUT);
     StopReason done = StopReason::NONE;
     while (done != StopReason::NO_MORE_OPEN && done != StopReason::OUT_OF_MEMORY)
-        done = pointer->steps(100);
+        done = incremental->steps(100);
 
     // The basic search for the same number of steps, i.e. the same states.
     auto basic = get_search(HeuristicType::MAX_OUTPUT);
-    basic->steps(pointer->stats.num_steps);
+    basic->steps(incremental->stats.num_steps);
 
-    std::cout << "  after " << pointer->stats.num_steps << " steps: pointer "
-        << done << ", memory " << pointer->get_used_memory() / 1024
-        << "/" << pointer->config.max_memory / 1024 << ", basic memory "
+    std::cout << "  after " << incremental->stats.num_steps << " steps: incremental "
+        << done << ", memory " << incremental->get_used_memory() / 1024
+        << "/" << incremental->config.max_memory / 1024 << ", basic memory "
         << basic->get_used_memory() / 1024 << std::endl;
 
     bool result = done == StopReason::OUT_OF_MEMORY
-        && basic->stats.num_steps == pointer->stats.num_steps
-        && pointer->get_used_memory() > basic->get_used_memory()
-        && pointer->get_used_memory() <= pointer->config.max_memory
+        && basic->stats.num_steps == incremental->stats.num_steps
+        && incremental->get_used_memory() > basic->get_used_memory()
+        && incremental->get_used_memory() <= incremental->config.max_memory
         ;
 
-    std::cout << "test_memory_pointer " << result << std::endl;
+    std::cout << "test_memory_incremental " << result << std::endl;
     return result;
 }
 
@@ -104,7 +104,7 @@ int test_memory_partial() {
     AddTree at = read_addtree("xgb-img-multiclass.json").make_singleclass(0);
 
     auto run = [&](bool partial) {
-        Config config(HeuristicType::MAX_POINTER_OUTPUT);
+        Config config(HeuristicType::MAX_INCREMENTAL_OUTPUT);
         config.stop_when_optimal = false;
         config.partial_expansion = partial;
         auto search = config.get_search(at, {});
@@ -132,7 +132,7 @@ int test_memory_partial() {
 int main_memory() {
     int result = 1
         && test_memory1()
-        && test_memory_pointer()
+        && test_memory_incremental()
         && test_memory_partial()
         ;
     return !result;

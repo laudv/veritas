@@ -43,8 +43,8 @@ from sklearn.datasets import make_friedman1
 import veritas
 from veritas import Config, HeuristicType, Interval, StopReason
 
-H = {"max": HeuristicType.MAX_POINTER_OUTPUT,
-     "min": HeuristicType.MIN_POINTER_OUTPUT}
+H = {"max": HeuristicType.MAX_INCREMENTAL_OUTPUT,
+     "min": HeuristicType.MIN_INCREMENTAL_OUTPUT}
 
 SETTING_KEYS = {"eps": ("focal_eps", float),
                 "delta": ("focal_delta", float),
