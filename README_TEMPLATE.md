@@ -171,7 +171,7 @@ the leaves `s.get_solution_nodes(i)`: every input in the box has output
 ### Constraining the inputs
 
 A prune box restricts the search to the inputs inside it: a list of
-`(feat_id, Interval)` pairs, sorted by feature id. Robustness checks use
+`(feat_id, Interval)` pairs. Robustness checks use
 the same mechanism, with a box around the example.
 
 !code PART min_output_constrained!

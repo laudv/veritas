@@ -308,12 +308,12 @@ the leaves `s.get_solution_nodes(i)`: every input in the box has output
 ### Constraining the inputs
 
 A prune box restricts the search to the inputs inside it: a list of
-`(feat_id, Interval)` pairs, sorted by feature id. Robustness checks use
+`(feat_id, Interval)` pairs. Robustness checks use
 the same mechanism, with a box around the example.
 
 ```python
 # If feature0 is between 3 and 5, what is the minimum possible output?
-prune_box = [(0, Interval(3, 5))]  # (feat_id, domain) list, sorted by feat_id
+prune_box = [(0, Interval(3, 5))]  # (feat_id, Interval) list
 
 config = Config(HeuristicType.MIN_OUTPUT)
 s = config.get_search(at, prune_box)

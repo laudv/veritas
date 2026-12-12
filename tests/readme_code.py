@@ -126,7 +126,7 @@ if s.num_solutions() > 0:
 print("---------------\n")
 ### <PART min_output_constrained>
 # If feature0 is between 3 and 5, what is the minimum possible output?
-prune_box = [(0, Interval(3, 5))]  # (feat_id, domain) list, sorted by feat_id
+prune_box = [(0, Interval(3, 5))]  # (feat_id, Interval) list
 
 config = Config(HeuristicType.MIN_OUTPUT)
 s = config.get_search(at, prune_box)
