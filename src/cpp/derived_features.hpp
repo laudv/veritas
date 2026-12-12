@@ -60,17 +60,21 @@ struct DerivedFeature {
 
 /** The derived features of a search, see the file doc. */
 class DerivedFeatures {
-    struct Ensemble {
+    /** A DerivedFeature in Fp ranks, with the features it reads and the
+     * global index of its first tree. */
+    struct DerivedFeatureFp {
         AddTreeFp at;
+        // The feature id that at's output is linked with: feature feat_id is
+        // at.eval(x).
         FeatId feat_id;
         std::vector<FeatId> inputs; // the features its trees split on, sorted
         size_t tree_offset; // the global index of its first tree
     };
 
-    // In topological order: an ensemble comes after the ensembles whose
+    // In topological order: a derived feature comes after the derived
     // features it reads.
-    std::vector<Ensemble> ens_;
-    // Global tree index -> (index into ens_, tree index).
+    std::vector<DerivedFeatureFp> features_;
+    // Global tree index -> (index into features_, tree index).
     std::vector<std::pair<size_t, size_t>> trees_;
     size_t num_features_ = 0;
     // The rank space of the bounds, see ranks. The Search that owns this
@@ -87,10 +91,10 @@ public:
     DerivedFeatures() = default;
 
     /**
-     * `fpmap` must contain the thresholds of the ensembles in `derived`,
-     * and outlive this object. A derived feature that has no thresholds is
-     * dropped: nothing reads it. Throws if an ensemble has more than one
-     * leaf value, if two ensembles define the same feature, or if a feature
+     * `fpmap` must contain the thresholds of the ensembles in `derived`, and
+     * outlive this object. A derived feature that has no thresholds is
+     * dropped: nothing reads it. Throws if an ensemble has more than one leaf
+     * value, if two derived features define the same feature, or if a feature
      * depends on itself.
      */
     DerivedFeatures(const std::vector<DerivedFeature>& derived,
@@ -107,14 +111,15 @@ public:
             for (size_t j = 0; j < i; ++j)
                 if (derived[j].feat_id == derived[i].feat_id)
                     throw std::runtime_error(
-                        "DerivedFeature: two ensembles define feature "
+                        "DerivedFeature: two derived features define feature "
                         + std::to_string(derived[i].feat_id));
             for (const auto& [f, values] : derived[i].at.get_splits())
                 inputs[i].push_back(f);
             std::sort(inputs[i].begin(), inputs[i].end());
         }
 
-        // Kahn's algorithm: i can go once every ensemble it reads is placed.
+        // Kahn's algorithm: i can go once every derived feature it reads is
+        // placed.
         std::vector<size_t> order;
         std::vector<uint8_t> placed(n, 0);
         while (order.size() < n) {
@@ -140,40 +145,42 @@ public:
             if (static_cast<size_t>(f) >= fpmap.splits_.size()
                     || fpmap.splits_[f].empty())
                 continue; // nothing reads d_i
-            Ensemble e{fpmap.transform(derived[i].at), f, inputs[i],
-                       trees_.size()};
-            for (size_t t = 0; t < e.at.size(); ++t)
-                trees_.push_back({ens_.size(), t});
+            DerivedFeatureFp d{fpmap.transform(derived[i].at), f, inputs[i],
+                               trees_.size()};
+            for (size_t t = 0; t < d.at.size(); ++t)
+                trees_.push_back({features_.size(), t});
             num_features_ = std::max(num_features_, static_cast<size_t>(f) + 1);
-            for (FeatId g : e.inputs)
+            for (FeatId g : d.inputs)
                 num_features_ = std::max(num_features_,
                                          static_cast<size_t>(g) + 1);
-            ens_.push_back(std::move(e));
+            features_.push_back(std::move(d));
         }
         dirty_.assign(num_features_, 0);
     }
 
-    bool empty() const { return ens_.empty(); }
+    bool empty() const { return features_.empty(); }
 
-    /** One more than the largest feature an ensemble reads or defines.
-     * The flatboxes passed to propagate have at least this size. */
+    /** One more than the largest feature a derived feature reads or
+     * defines. The flatboxes passed to propagate have at least this size. */
     size_t num_features() const { return num_features_; }
 
-    /** Tree `g` in the global numbering of the trees of all ensembles. */
+    /** Tree `g` in the global numbering of the trees of all derived
+     * features. */
     const TreeFp& tree(size_t g) const {
-        return ens_[trees_[g].first].at[trees_[g].second];
+        return features_[trees_[g].first].at[trees_[g].second];
     }
 
     /**
      * Intersect the d_i intervals of the workspace's child with the bounds
-     * of the ensembles, with `box.refine`. The parent was propagated.
-     * Only the ensembles that read a feature that changed (`box.changes()`)
+     * of the derived features, with `box.refine`. The parent was
+     * propagated. Only the derived features that read a feature that
+     * changed (`box.changes()`)
      * are recomputed, in topological order: for the others, the parent's
      * interval of d_i already lies inside the bound. False if an interval
      * became empty: then the child is only partly refined.
      */
     bool propagate(BoxWorkspace& box) {
-        if (ens_.empty())
+        if (features_.empty())
             return true;
         check_size(box.child());
         for (const Refinement& r : box.changes())
@@ -181,31 +188,31 @@ public:
                 mark_dirty(r.feat_id);
         bool feasible = true;
         if (!dirty_list_.empty()) {
-            for (const Ensemble& e : ens_) {
-                if (!reads_dirty(e))
+            for (const DerivedFeatureFp& d : features_) {
+                if (!reads_dirty(d))
                     continue;
-                std::optional<IntervalFp> d = bounded(e, box.child());
-                if (!d) {
+                std::optional<IntervalFp> ival = bounded(d, box.child());
+                if (!ival) {
                     feasible = false;
                     break;
                 }
-                if (box.refine(e.feat_id, *d))
-                    mark_dirty(e.feat_id);
+                if (box.refine(d.feat_id, *ival))
+                    mark_dirty(d.feat_id);
             }
         }
         clear_dirty();
         return feasible;
     }
 
-    /** Propagate every ensemble on `box`, see propagate. False if an
-     * interval became empty. */
+    /** Propagate every derived feature on `box`, see propagate. False if
+     * an interval became empty. */
     bool propagate_all(FlatBoxFp& box) {
         check_size(box);
-        for (const Ensemble& e : ens_) {
-            std::optional<IntervalFp> d = bounded(e, box);
-            if (!d)
+        for (const DerivedFeatureFp& d : features_) {
+            std::optional<IntervalFp> ival = bounded(d, box);
+            if (!ival)
                 return false;
-            box[e.feat_id] = *d;
+            box[d.feat_id] = *ival;
         }
         return true;
     }
@@ -213,17 +220,17 @@ public:
     /**
      * -1 if `box` is realizable (see the file doc). Otherwise the global
      * index of the derived-feature tree to expand on: the tree with the
-     * widest range of reachable leaf values of the first ensemble, in
-     * topological order, whose bound does not lie inside its interval.
-     * Splitting upstream first tightens the inputs of the ensembles
+     * widest range of reachable leaf values of the first derived feature,
+     * in topological order, whose bound does not lie inside its interval.
+     * Splitting upstream first tightens the inputs of the derived features
      * downstream. `box` was propagated.
      */
     int expansion_tree(const FlatBoxFp& box) {
-        for (const Ensemble& e : ens_) {
-            Bound b = bound(e, box);
-            IntervalFp r = ranks(e, b.lo, b.hi);
-            IntervalFp d = interval(box, e.feat_id);
-            if (d.lo <= r.lo && r.hi <= d.hi)
+        for (const DerivedFeatureFp& d : features_) {
+            Bound b = bound(d, box);
+            IntervalFp r = ranks(d, b.lo, b.hi);
+            IntervalFp ival = interval(box, d.feat_id);
+            if (ival.lo <= r.lo && r.hi <= ival.hi)
                 continue;
             // A bound outside a propagated interval is not a single value,
             // so some tree has leaves with different values.
@@ -243,12 +250,12 @@ private:
         int widest_tree;
     };
 
-    /** The bound [lo, hi] of the outputs of `e` on `box`. */
-    Bound bound(const Ensemble& e, const FlatBoxFp& box) {
-        Bound b{e.at.base_score(0), e.at.base_score(0), -1};
+    /** The bound [lo, hi] of the outputs of `d.at` on `box`. */
+    Bound bound(const DerivedFeatureFp& d, const FlatBoxFp& box) {
+        Bound b{d.at.base_score(0), d.at.base_score(0), -1};
         FloatT widest_range = 0.0;
-        for (size_t t = 0; t < e.at.size(); ++t) {
-            const TreeFp& tree = e.at[t];
+        for (size_t t = 0; t < d.at.size(); ++t) {
+            const TreeFp& tree = d.at[t];
             FloatT mn = Limits<FloatT>::max, mx = Limits<FloatT>::min;
             stack_.push_back(tree.root());
             while (!stack_.empty()) {
@@ -271,22 +278,22 @@ private:
             b.hi += mx;
             if (mx - mn > widest_range) {
                 widest_range = mx - mn;
-                b.widest_tree = static_cast<int>(e.tree_offset + t);
+                b.widest_tree = static_cast<int>(d.tree_offset + t);
             }
         }
         return b;
     }
 
-    /** The ranks of the values in [lo, hi] of e's feature, in the same form
+    /** The ranks of the values in [lo, hi] of d's feature, in the same form
      * as FpMap::transform(FeatId, const Interval&). */
-    IntervalFp ranks(const Ensemble& e, FloatT lo, FloatT hi) const {
+    IntervalFp ranks(const DerivedFeatureFp& d, FloatT lo, FloatT hi) const {
         // FpMap::transform(f, v) is the rank of v: the number of thresholds
         // of f that are <= v. hi is included, so the exclusive upper rank is
         // one more than its rank, or unbounded past the last threshold.
-        size_t rhi = static_cast<size_t>(fpmap_->transform(e.feat_id, hi)) + 1;
-        FpT hi_fp = rhi > fpmap_->splits_[e.feat_id].size()
+        size_t rhi = static_cast<size_t>(fpmap_->transform(d.feat_id, hi)) + 1;
+        FpT hi_fp = rhi > fpmap_->splits_[d.feat_id].size()
             ? Limits<FpT>::max : static_cast<FpT>(rhi);
-        return {fpmap_->transform(e.feat_id, lo), hi_fp};
+        return {fpmap_->transform(d.feat_id, lo), hi_fp};
     }
 
     static IntervalFp interval(const FlatBoxFp& box, FeatId f) {
@@ -315,22 +322,22 @@ private:
         dirty_list_.clear();
     }
 
-    bool reads_dirty(const Ensemble& e) const {
-        for (FeatId f : e.inputs)
+    bool reads_dirty(const DerivedFeatureFp& d) const {
+        for (FeatId f : d.inputs)
             if (dirty_[f])
                 return true;
         return false;
     }
 
-    /** The interval of e's feature in `box` intersected with e's bound;
+    /** The interval of d's feature in `box` intersected with d's bound;
      * nothing if that is empty. */
-    std::optional<IntervalFp> bounded(const Ensemble& e,
+    std::optional<IntervalFp> bounded(const DerivedFeatureFp& d,
                                       const FlatBoxFp& box) {
-        Bound b = bound(e, box);
-        IntervalFp r = ranks(e, b.lo, b.hi);
-        const IntervalFp& d = box[e.feat_id];
-        FpT lo = std::max(d.lo, r.lo);
-        FpT hi = std::min(d.hi, r.hi);
+        Bound b = bound(d, box);
+        IntervalFp r = ranks(d, b.lo, b.hi);
+        const IntervalFp& ival = box[d.feat_id];
+        FpT lo = std::max(ival.lo, r.lo);
+        FpT hi = std::min(ival.hi, r.hi);
         if (lo >= hi)
             return std::nullopt;
         return IntervalFp(lo, hi);

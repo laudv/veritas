@@ -400,7 +400,7 @@ class TestDerivedFeaturesSmall(unittest.TestCase):
         cyclic = self.stump(1, 2.0, 0.0, 1.0)  # e = E(e)
         with self.assertRaisesRegex(RuntimeError, "depends on itself"):
             config.get_search(M, [], [DerivedFeature(cyclic, 1)])
-        with self.assertRaisesRegex(RuntimeError, "two ensembles define"):
+        with self.assertRaisesRegex(RuntimeError, "two derived features define"):
             config.get_search(M, [], [DerivedFeature(E, 1), DerivedFeature(E, 1)])
         multi = veritas.AddTree(2, veritas.AddTreeType.REGR)
         multi.add_tree()
