@@ -349,24 +349,6 @@ private:
         }
 
         /**
-         * The parent's box intersected with each of `ivals`, see make_box
-         * above. Used by expand_from_box.
-         */
-        BoxRefFp make_box(const State& parent,
-                          std::span<const IntervalPairFp> ivals) {
-            auto& boxbuf = search.boxbuf_;
-            boxbuf.clear();
-            std::copy(parent.box.begin(), parent.box.end(),
-                      std::back_inserter(boxbuf));
-
-            BoxFp box{boxbuf};
-            for (const IntervalPairFp& p : ivals)
-                box.refine_box(p.feat_id, p.interval);
-
-            return BoxRefFp(boxbuf.begin(), boxbuf.end());
-        }
-
-        /**
          * Push a scored child whose box was made by the last make_box call.
          * Only a child that is pushed to open stores its box and the
          * heuristic's payload.

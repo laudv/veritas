@@ -29,9 +29,10 @@ public:
 private:
     std::vector<NodeId> stack_;
     const TreeT* tree_;
+    const FlatBoxT* box_; // the box iterated over; nullptr: flatbox
 
 public:
-    LeafIter() : flatbox{}, stack_{}, tree_{nullptr} {}
+    LeafIter() : flatbox{}, stack_{}, tree_{nullptr}, box_{nullptr} {}
 
     void setup_tree(const TreeT& t) {
         tree_ = &t;
@@ -40,13 +41,21 @@ public:
         stack_.push_back(t.root());
     }
 
+    /** Iterate over the leaves overlapping `prune_box` ∩ `box`, built in
+     * `flatbox`. */
     void setup_flatbox(BoxRefT box, const FlatBoxT& prune_box) {
+        box_ = nullptr;
         if (prune_box.size() > flatbox.size())
             flatbox.resize(prune_box.size(), IntervalT());
         std::fill(flatbox.begin(), flatbox.end(), IntervalT());
         std::copy(prune_box.begin(), prune_box.end(), flatbox.begin());
         box.to_flatbox(flatbox, false);
     }
+
+    /** Iterate over the leaves overlapping `box` instead (not copied: it
+     * must stay valid and unchanged while iterating), until the next
+     * setup_flatbox. */
+    void use_flatbox(const FlatBoxT& box) { box_ = &box; }
 
     /* setup the iterator */
     void setup(const TreeT& t, BoxRefT box, const FlatBoxT& prune_box) {
@@ -56,6 +65,7 @@ public:
 
     /* find next overlapping leaf */
     NodeId next() {
+        const FlatBoxT& fbox = box_ ? *box_ : flatbox;
         while (!stack_.empty())
         {
             NodeId id = stack_.back();
@@ -66,8 +76,8 @@ public:
 
             const GLtSplit<ValueT>& s = tree_->get_split(id);
             IntervalT d;
-            if (static_cast<size_t>(s.feat_id) < flatbox.size())
-                d = flatbox[s.feat_id];
+            if (static_cast<size_t>(s.feat_id) < fbox.size())
+                d = fbox[s.feat_id];
 
             if (d.hi > s.split_value) // high is exclusive
                 stack_.push_back(tree_->right(id));

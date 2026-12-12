@@ -54,10 +54,9 @@
  * or `sink.make_box` and `sink.push`. The Sink is SearchImpl::ChildSink
  * (fp_search.cpp):
  *
- * - `BoxRefFp sink.make_box(parent, ivals)` returns the parent's box
- *   intersected with each interval pair of `ivals` (or with each `to` of a
- *   span of Refinements, see BoxWorkspace::changes), in a scratch buffer
- *   that is valid until the next make_box call.
+ * - `BoxRefFp sink.make_box(parent, changes)` returns the parent's box
+ *   refined by the child's refinements (see BoxWorkspace::changes), in a
+ *   scratch buffer that is valid until the next make_box call.
  * - `sink.push(std::move(child), success)` pushes a scored child, whose box
  *   was made by the last make_box call, to open. `success` is the result of
  *   scoring the child: false drops it (counted in
@@ -252,9 +251,9 @@ inline void append_root_path(const TreeFp& t, NodeId leaf_id,
 struct ExpandFromBoxScratch {
     LeafIter<TreeFp> iter;
     std::vector<IntervalPairFp> path;
-    // Only with FE ensembles: the parent's and the child's flat box, with
-    // at least `num_features` intervals (one more than the largest feature
-    // that a main tree splits on).
+    // The parent's and the child's flat box, with at least `num_features`
+    // intervals (one more than the largest feature that a main tree splits
+    // on), and at least one per feature of the FE ensembles.
     BoxWorkspace box;
     size_t num_features = 0;
 
@@ -264,11 +263,13 @@ struct ExpandFromBoxScratch {
 };
 
 /**
- * The expansion of a heuristic that scores a state from its box alone, with
- * `h.update_scores(at, fes, prune_box, state)`. The children are generated in
- * LeafIter order, and their boxes are refined by the splits on the leaf's
- * root-to-leaf path, plus the engineered-feature intervals that
- * FeatureEnsembles::propagate narrowed. `s.prepare(at)` was called.
+ * The expansion of a heuristic that scores a state from its flat box alone,
+ * with `h.update_scores(at, fes, flatbox, state)`. The children are
+ * generated in LeafIter order, and their boxes are refined by the splits on
+ * the leaf's root-to-leaf path, plus the engineered-feature intervals that
+ * FeatureEnsembles::propagate narrowed. A child is scored on the
+ * workspace's child flat box, which equals `prune_box` ∩ the child's box.
+ * `s.prepare(at)` was called.
  */
 template <typename H, typename Sink>
 void expand_from_box(H& h, ExpandFromBoxScratch& s, FeatureEnsembles& fes,
@@ -278,30 +279,23 @@ void expand_from_box(H& h, ExpandFromBoxScratch& s, FeatureEnsembles& fes,
     s.iter.clear(); // the sink may have thrown BlockStoreOOM mid-iteration
     s.iter.setup(t, parent.box, prune_box);
 
-    if (!fes.empty())
-        s.box.load(s.iter.flatbox,
-                   std::max(s.num_features, fes.num_features()));
+    s.box.load(s.iter.flatbox, std::max(s.num_features, fes.num_features()));
 
     for (NodeId leaf_id = s.iter.next(); leaf_id != -1;
             leaf_id = s.iter.next()) {
         s.path.clear();
         append_root_path(t, leaf_id, s.path);
 
-        typename H::State child;
-        if (fes.empty()) {
-            child.box = sink.make_box(parent, s.path);
-        } else {
-            s.box.apply(s.path);
-            bool feasible = fes.propagate(s.box);
-            if (feasible)
-                child.box = sink.make_box(parent, s.box.changes());
+        s.box.apply(s.path);
+        if (!fes.propagate(s.box)) {
             s.box.restore();
-            if (!feasible) {
-                sink.infeasible();
-                continue;
-            }
+            sink.infeasible();
+            continue;
         }
-        bool success = h.update_scores(at, fes, prune_box, child);
+        typename H::State child;
+        child.box = sink.make_box(parent, s.box.changes());
+        bool success = h.update_scores(at, fes, s.box.child(), child);
+        s.box.restore();
         sink.push(std::move(child), success);
     }
 }
@@ -327,15 +321,16 @@ public:
     OutputHeuristic()
         : open_isworse{}, focal_isworse{}, leafiter{}, expand_scratch_{} {}
 
+    /** Score `state` on `flatbox`: prune_box ∩ the state's box. */
     bool update_scores(const AddTreeFp& at, FeatureEnsembles& fes,
-                       const FlatBoxFp& prune_box, State &state) {
+                       const FlatBoxFp& flatbox, State &state) {
 
         using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
         FloatT best_of_best = OrdLim::worst(open_isworse);
 
         static_cast<Sub *>(this)->initialize_state(at, state);
 
-        leafiter.setup_flatbox(state.box, prune_box);
+        leafiter.use_flatbox(flatbox);
         for (size_t tree_index = 0; tree_index < at.size(); ++tree_index) {
             FloatT best = OrdLim::worst(open_isworse);
             const auto& t = at[tree_index];
@@ -363,7 +358,7 @@ public:
             }
         }
         if (state.next_tree == -1)
-            state.next_tree = fe_next_tree(fes, at.size(), leafiter.flatbox);
+            state.next_tree = fe_next_tree(fes, at.size(), flatbox);
         return true; // true = success
     }
 
@@ -379,7 +374,8 @@ public:
 
     bool score_root(const AddTreeFp& at, FeatureEnsembles& fes,
                     const FlatBoxFp& prune_box, State& root) {
-        return update_scores(at, fes, prune_box, root);
+        leafiter.setup_flatbox(root.box, prune_box);
+        return update_scores(at, fes, leafiter.flatbox, root);
     }
 
     /** No tree left to split on: the main trees are resolved and the box
@@ -494,12 +490,13 @@ public:
         hcmin = &buf[2 * num_leaf_values];
     }
 
+    /** Score `state` on `flatbox`: prune_box ∩ the state's box. */
     bool update_scores(const AddTreeFp& at, FeatureEnsembles& fes,
-                       const FlatBoxFp& prune_box, State &state) {
+                       const FlatBoxFp& flatbox, State &state) {
         using OrdLimOpen = OrdLimit<FloatT, OpenIsWorse>;
 
         this->initialize_state(at, state);
-        leafiter.setup_flatbox(state.box, prune_box);
+        leafiter.use_flatbox(flatbox);
 
         // The output is class 0 minus the largest class c >= 1. Class 0's
         // bound is its best reachable leaf and a class c's bound is its
@@ -566,7 +563,7 @@ public:
             }
         }
         if (state.next_tree == -1)
-            state.next_tree = fe_next_tree(fes, at.size(), leafiter.flatbox);
+            state.next_tree = fe_next_tree(fes, at.size(), flatbox);
 
         bool g0_good_enough = open_isworse(gc[0] + hc[0],
                 fail_when_class0_worse_than);
@@ -588,7 +585,8 @@ public:
 
     bool score_root(const AddTreeFp& at, FeatureEnsembles& fes,
                     const FlatBoxFp& prune_box, State& root) {
-        return update_scores(at, fes, prune_box, root);
+        leafiter.setup_flatbox(root.box, prune_box);
+        return update_scores(at, fes, leafiter.flatbox, root);
     }
 
     /** No tree left to split on: the main trees are resolved and the box
