@@ -157,23 +157,14 @@ public:
         return ivalfp;
     }
 
+    /** Convert the tree to a TreeFp with the same node ids. */
     inline TreeFp transform(const Tree& t) const {
-        TreeFp u(t.num_leaf_values());
-        transform(t, t.root(), u, u.root());
-        return u;
-    }
-
-    inline void transform(const Tree& t, NodeId id, TreeFp& tfp, NodeId idfp) const {
-        if (t.is_leaf(id)) {
+        TreeFp tfp = t.copy_structure<TreeFp>(t.num_leaf_values(),
+            [this](const LtSplit& s) { return LtSplitFp{s.feat_id, transform(s)}; });
+        for (NodeId id : t.get_leaf_ids())
             for (int i = 0; i < t.num_leaf_values(); ++i)
-                tfp.leaf_value(idfp, i) = t.leaf_value(id, i);
-        } else {
-            LtSplit s = t.get_split(id);
-            LtSplitFp sfp{s.feat_id, transform(s)};
-            tfp.split(idfp, sfp);
-            transform(t, t.left(id), tfp, tfp.left(idfp));
-            transform(t, t.right(id), tfp, tfp.right(idfp));
-        }
+                tfp.leaf_value(id, i) = t.leaf_value(id, i);
+        return tfp;
     }
 
     inline AddTreeFp transform(const AddTree& at) const {
