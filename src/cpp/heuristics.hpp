@@ -3,12 +3,13 @@
  *
  * The heuristics used by SearchImpl (fp_search.cpp).
  *
- * A heuristic is the model of the search space: what a state is, how it is
- * scored, how it is split into children, and when it is a solution.
  * SearchImpl is the search engine: the open list, focal selection, the
- * solutions, the stop conditions, and the memory in which states are
- * stored. The engine uses only the members of a state and a heuristic
- * listed here.
+ * expansion of a state into children (the leaf loop, the boxes, the derived
+ * features), the solutions, the stop conditions, and the memory in which
+ * states are stored (see the file doc of fp_search.cpp). A heuristic scores
+ * states: it defines what a state is, its open score (a bound on the output
+ * in its box) and focal score, and the main tree to split it on. The engine
+ * uses only the members of a state and a heuristic listed here.
  *
  * Types and members a heuristic H provides:
  *
@@ -79,11 +80,12 @@
  * FeatureEnsembles::branch_tree). Otherwise the engine sets its `next_tree`
  * to a tree of an FE ensemble, numbered after the main trees:
  * `at.size() + g`, with g the tree's global index in FeatureEnsembles
- * (SearchImpl::split_derived_if_unrealizable_). Heuristics do not see the
- * FE ensembles: only their effect on the flat boxes. Its leaves resolve no main tree,
- * and their values are not bounds on the output: no early cutoff, no
- * precomputed leaf boxes, no partial expansion. The engine propagates every
- * child's box (FeatureEnsembles::propagate) before the child is scored.
+ * (SearchImpl::split_derived_if_unrealizable_). The leaves of an FE tree
+ * resolve no main tree, and their values are not bounds on the output: no
+ * early cutoff, no precomputed leaf boxes, no partial expansion. The engine
+ * propagates every child's box (FeatureEnsembles::propagate) before the
+ * child is scored. Heuristics do not see the FE ensembles, only their
+ * effect on the flat boxes.
  *
  * Expansion (SearchImpl::expand_): the engine loads the parent's flat box
  * into a BoxWorkspace `box` (`box.parent()`), and generates one child per

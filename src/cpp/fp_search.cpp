@@ -1,6 +1,34 @@
 /**
  * \file fp_search.cpp
  *
+ * The search engine. Search (fp_search.hpp) is the public interface, in
+ * float values; SearchImpl<H> runs the search for heuristic H
+ * (heuristics.hpp), chosen at run time by visit_heuristic. The engine works
+ * in Fp ranks: Search::Search maps the ensemble, the prune box and the FE
+ * ensembles with an FpMap.
+ *
+ * One step (step_):
+ *
+ *     pop_from_focal_          best focal score in the focal band of open
+ *     next_tree == -1?         solution: push_solution_
+ *     otherwise expand_:
+ *       load_box_              parent's flat box (prune box ∩ box) → box_
+ *       for each leaf of next_tree that overlaps it (LeafIter),
+ *       or the heuristic's expand_partial:
+ *         [child_bound]        early cutoff (sink.ignore)
+ *         ChildSink::child:
+ *           box_.apply         the leaf's box or root path
+ *           fes_.propagate     FE bounds; empty → num_fe_infeasible
+ *           score_child        the heuristic: scores and next_tree
+ *           keep_state_        valid, scored, not ignored
+ *           split_derived_if_unrealizable_
+ *           store_child_       box (from box_.changes()), payload → open
+ *           box_.restore
+ *     stop checks              optimal, number of solutions, bound
+ *
+ * init_ does the same for the root: prepare, load_box_, score_root on the
+ * prune box, split_derived_if_unrealizable_, push to open.
+ *
  * Copyright 2023 DTAI Research Group - KU Leuven.
  * License: Apache License 2.0
  * Author: Laurens Devos
@@ -44,10 +72,6 @@ std::ostream& operator<<(std::ostream& strm, StopReason r)
     return strm;
 #undef VER_STOP_REASON_CASE
 }
-
-// heuristic policies (OutputState, *IsWorse, OutputHeuristic and its
-// subclasses) live in heuristics.hpp; this file is the search engine that
-// drives them.
 
 template <typename State>
 struct SolutionImpl {
