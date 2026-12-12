@@ -11,12 +11,12 @@
  *
  *     pop_from_focal_          best focal score in the focal band of open
  *     load_box_                its flat box (prune box ∩ box) → box_
- *     split_tree_              the heuristic's split_tree, or an FE tree if
- *                              all main trees are resolved and the box is
- *                              not realizable
+ *     expansion_tree_          the heuristic's expansion_tree, or an FE
+ *                              tree if all main trees are resolved and the
+ *                              box is not realizable
  *     -1?                      solution: push_solution_
  *     otherwise expand_:
- *       for each leaf of the split tree that overlaps the box (LeafIter),
+ *       for each leaf of the expansion tree that overlaps the box (LeafIter),
  *       or the heuristic's expand_partial:
  *         [child_bound]        early cutoff (sink.ignore)
  *         ChildSink::child:
@@ -151,17 +151,17 @@ public:
     // The optional heuristic members that expand_ uses, see heuristics.hpp
     // (checked for the pointer heuristics below visit_heuristic)
     static constexpr bool HAS_CHILD_BOUND = requires(
-            const Heuristic& h, const State& s, SplitLeaf l) {
+            const Heuristic& h, const State& s, ExpansionLeaf l) {
         h.child_bound(s, l);
     };
     static constexpr bool HAS_LEAF_BOX = requires(
-            const Heuristic& h, SplitLeaf l) {
+            const Heuristic& h, ExpansionLeaf l) {
         h.leaf_box(l);
     };
     static constexpr bool HAS_EXPAND_PARTIAL = requires(
-            Heuristic& h, const State& s, int split, const BoxWorkspace& b,
+            Heuristic& h, const State& s, int tree, const BoxWorkspace& b,
             ChildSink& sink) {
-        h.expand_partial(s, split, b, sink);
+        h.expand_partial(s, tree, b, sink);
     };
 
 private:
@@ -182,7 +182,8 @@ private:
     BoxFp::BufT boxbuf_; // buffer to construct box of new state
 
     // The expansion of one state, see expand_
-    LeafIter<TreeFp> expand_iter_; // builds the parent's flat box, iterates the leaves of the split tree
+    // builds the parent's flat box, iterates the leaves of the expansion tree
+    LeafIter<TreeFp> expand_iter_;
     BoxWorkspace box_; // the parent's and the child's flat box
     std::vector<IntervalPairFp> path_; // the root path of a leaf
     size_t num_box_features_; // box_ has an interval for every feature of the main trees and the FE ensembles
@@ -367,14 +368,14 @@ private:
 
         State state = pop_from_focal_();
         load_box_(state);
-        int split = split_tree_(state);
+        int tree = expansion_tree_(state);
 
-        if (split == -1) { // no tree left to split on, see heuristics.hpp
+        if (tree == -1) { // no tree left to expand on, see heuristics.hpp
             push_solution_(std::move(state));
 
         } else {
             try {
-                expand_(state, split);
+                expand_(state, tree);
             } catch (const BlockStoreOOM&) {
                 /*
                  * This leaves Veritas in an invalid state because some state
@@ -432,29 +433,29 @@ private:
     }
 
     /**
-     * The tree to split the popped `state` on, its box loaded in box_: the
-     * heuristic's split_tree, or, if all main trees are resolved (-1) and
-     * the box is not realizable, the FE tree that
-     * FeatureEnsembles::branch_tree picks, numbered `at.size() + g`. -1: the
-     * state is a solution (see "Split tree" in heuristics.hpp).
+     * The tree to expand the popped `state` on, its box loaded in box_: the
+     * heuristic's expansion_tree, or, if all main trees are resolved (-1)
+     * and the box is not realizable, the FE tree that
+     * FeatureEnsembles::expansion_tree picks, numbered `at.size() + g`. -1:
+     * the state is a solution (see "Expansion tree" in heuristics.hpp).
      */
-    int split_tree_(const State& state) {
-        int split = heuristic->split_tree(state);
-        if (split != -1 || fes_.empty())
-            return split;
-        int g = fes_.branch_tree(box_.parent());
+    int expansion_tree_(const State& state) {
+        int tree = heuristic->expansion_tree(state);
+        if (tree != -1 || fes_.empty())
+            return tree;
+        int g = fes_.expansion_tree(box_.parent());
         return g < 0 ? -1 : static_cast<int>(atfp_.size()) + g;
     }
 
     /**
      * Generate the children of `parent`, whose flat box is loaded in box_
-     * (see "Expansion" in heuristics.hpp): one child per leaf of the split
-     * tree `split` (see split_tree_) that overlaps the parent's flat box, in
-     * LeafIter order. A leaf of a main tree
-     * resolves that tree (SplitLeaf::tree); a leaf of an FE tree resolves
-     * none. The child's box is the parent's box refined by the leaf's box
-     * if the heuristic has it precomputed (leaf_box, main trees only), and
-     * by the leaf's root path otherwise.
+     * (see "Expansion" in heuristics.hpp): one child per leaf of the
+     * expansion tree `tree` (see expansion_tree_) that overlaps the parent's
+     * flat box, in LeafIter order. A leaf of a main tree resolves that tree
+     * (ExpansionLeaf::tree); a leaf of an FE tree resolves none. The
+     * child's box is the parent's box refined by the leaf's box if the
+     * heuristic has it precomputed (leaf_box, main trees only), and by the
+     * leaf's root path otherwise.
      *
      * Early cutoff: for a main tree, a heuristic with child_bound bounds a
      * child's open score before it is scored; a child whose bound would be
@@ -470,23 +471,23 @@ private:
      * the same bounds search identically (see compare_lockstep in
      * test_search.cpp).
      */
-    void expand_(const State& parent, int split) {
+    void expand_(const State& parent, int tree) {
         ChildSink sink{*this};
 
-        size_t s = static_cast<size_t>(split);
+        size_t s = static_cast<size_t>(tree);
         bool is_main = s < atfp_.size();
         if constexpr (HAS_EXPAND_PARTIAL) {
             if (is_main && config.partial_expansion) {
-                heuristic->expand_partial(parent, split, box_, sink);
+                heuristic->expand_partial(parent, tree, box_, sink);
                 return;
             }
         }
 
         const TreeFp& t = is_main ? atfp_[s] : fes_.tree(s - atfp_.size());
-        int tree = is_main ? split : -1;
+        int leaf_tree = is_main ? tree : -1; // see ExpansionLeaf
         expand_iter_.setup_tree(t);
         for (NodeId n = expand_iter_.next(); n != -1; n = expand_iter_.next()) {
-            SplitLeaf leaf{tree, n};
+            ExpansionLeaf leaf{leaf_tree, n};
             if constexpr (HAS_CHILD_BOUND) {
                 if (is_main && sink.ignore(heuristic->child_bound(parent, leaf)))
                     continue;
@@ -517,7 +518,7 @@ private:
          * open if it is kept, and restore box_. Only a kept child stores its
          * box, made from box_.changes(), and the heuristic's payload.
          */
-        void child(const State& parent, SplitLeaf leaf,
+        void child(const State& parent, ExpansionLeaf leaf,
                    std::span<const IntervalPairFp> ivals) {
             BoxWorkspace& box = search.box_;
             box.apply(ivals);

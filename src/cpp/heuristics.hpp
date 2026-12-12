@@ -8,7 +8,7 @@
  * features), the solutions, the stop conditions, and the memory in which
  * states are stored (see the file doc of fp_search.cpp). A heuristic scores
  * states: it defines what a state is, its open score (a bound on the output
- * in its box) and focal score, and the main tree to split it on. The engine
+ * in its box) and focal score, and the main tree to expand it on. The engine
  * uses only the members of a state and a heuristic listed here.
  *
  * Types and members a heuristic H provides:
@@ -30,45 +30,45 @@
  * - `bool score_root(at, flatbox, State& root)`: scores the root state,
  *   whose box is empty: its flat box `flatbox` is the prune box. False drops
  *   the root (counted in `stats.num_update_scores_fails`).
- * - `bool score_child(at, parent, SplitLeaf leaf, box, State& child)`:
+ * - `bool score_child(at, parent, ExpansionLeaf leaf, box, State& child)`:
  *   scores the child of `parent` whose flat box is `box.child()` (the prune
  *   box included). `box.changes()` are its refinements of the parent's flat
  *   box `box.parent()`, propagated derived-feature intervals included.
- *   `leaf` is the leaf whose box refined the child (see SplitLeaf). False
+ *   `leaf` is the leaf whose box refined the child (see ExpansionLeaf). False
  *   drops the child (counted in `stats.num_update_scores_fails`).
  *
- * - `int split_tree(const State& s) const`: the main tree to split the
- *   popped state `s` on, or -1, see "Split tree".
+ * - `int expansion_tree(const State& s) const`: the main tree to expand the
+ *   popped state `s` on, or -1, see "Expansion tree".
  *
  * Optional members, which the engine uses if a heuristic has them:
  *
- * - `FloatT child_bound(const State& parent, SplitLeaf leaf) const`: a bound
- *   on the open score of the child of `leaf`, a leaf of the parent's main
- *   split tree, before the child is scored: its open score is at best
- *   this. The engine skips a child whose bound would be ignored (early
+ * - `FloatT child_bound(const State& parent, ExpansionLeaf leaf) const`: a
+ *   bound on the open score of the child of `leaf`, a leaf of the parent's
+ *   main expansion tree, before the child is scored: its open score is at
+ *   best this. The engine skips a child whose bound would be ignored (early
  *   cutoff, see `sink.ignore`).
- * - `std::span<const IntervalPairFp> leaf_box(SplitLeaf leaf) const`: the
+ * - `std::span<const IntervalPairFp> leaf_box(ExpansionLeaf leaf) const`: the
  *   intervals that refine the child of `leaf`, a leaf of a main tree, if
  *   the heuristic has them precomputed. Otherwise the engine uses the
  *   leaf's root path.
- * - `template <typename Sink> void expand_partial(parent, split, box,
+ * - `template <typename Sink> void expand_partial(parent, tree, box,
  *   sink)`: with Config::partial_expansion, generates only some children
- *   of `parent` on its main split tree `split` and puts the rest back on
+ *   of `parent` on its main expansion tree `tree` and puts the rest back on
  *   open (see `sink.requeue`), instead of the engine's expansion.
  *
- * Split tree: when a state is popped (SearchImpl::step_,
- * SearchImpl::split_tree_), the engine asks the heuristic's `split_tree`
- * for the main tree to split it on, or -1 exactly when all main trees are
- * resolved (each has a single leaf that contains the state's box). The
- * heuristic is responsible for that -1: it is the only way a state can
- * become a solution. A tree other than -1 is the tree the state is
- * expanded on. For -1, the engine checks the derived features: if the box
- * is not realizable, the state is expanded on an FE tree (see below),
- * otherwise it is a solution. `split_tree` runs once per popped state, not
- * per scored child (most children are never popped); a heuristic may
+ * Expansion tree: when a state is popped (SearchImpl::step_,
+ * SearchImpl::expansion_tree_), the engine asks the heuristic's
+ * `expansion_tree` for the main tree to expand it on, or -1 exactly when all
+ * main trees are resolved (each has a single leaf that contains the state's
+ * box). The heuristic is responsible for that -1: it is the only way a
+ * state can become a solution. A tree other than -1 is the tree the state
+ * is expanded on. For -1, the engine checks the derived features: if the
+ * box is not realizable, the state is expanded on an FE tree (see below),
+ * otherwise it is a solution. `expansion_tree` runs once per popped state,
+ * not per scored child (most children are never popped); a heuristic may
  * instead choose while scoring and store the choice in its State (Basic,
- * Multi). A residual state of partial expansion keeps its parent's split
- * tree.
+ * Multi). A residual state of partial expansion keeps its parent's
+ * expansion tree.
  *
  * Flat boxes: the engine builds every flat box that it passes to a
  * heuristic (the root's, `box.parent()` and `box.child()`) as the prune box
@@ -79,20 +79,20 @@
  *
  * Feature-engineering (FE) ensembles: a state whose main trees are all
  * resolved is a solution only if its box is realizable (see
- * FeatureEnsembles::branch_tree). Otherwise the engine expands it on a tree
- * of an FE ensemble, numbered after the main trees: `at.size() + g`, with g
- * the tree's global index in FeatureEnsembles (SearchImpl::split_tree_). It
- * decides this when the state is popped, not when it is scored: most
- * states are never popped. The leaves of an FE tree
- * resolve no main tree, and their values are not bounds on the output: no
- * early cutoff, no precomputed leaf boxes, no partial expansion. The engine
- * propagates every child's box (FeatureEnsembles::propagate) before the
- * child is scored. Heuristics do not see the FE ensembles, only their
+ * FeatureEnsembles::expansion_tree). Otherwise the engine expands it on a
+ * tree of an FE ensemble, numbered after the main trees: `at.size() + g`,
+ * with g the tree's global index in FeatureEnsembles
+ * (SearchImpl::expansion_tree_). It decides this when the state is popped,
+ * not when it is scored: most states are never popped. The leaves of an FE
+ * tree resolve no main tree, and their values are not bounds on the
+ * output: no early cutoff, no precomputed leaf boxes, no partial expansion.
+ * The engine propagates every child's box (FeatureEnsembles::propagate)
+ * before the child is scored. Heuristics do not see the FE ensembles, only their
  * effect on the flat boxes.
  *
  * Expansion (SearchImpl::expand_): the engine loads the parent's flat box
  * into a BoxWorkspace `box` (`box.parent()`), and generates one child per
- * leaf of the split tree (the heuristic's, or an FE tree, see "Split
+ * leaf of the expansion tree (the heuristic's, or an FE tree, see "Expansion
  * tree") that overlaps it, in LeafIter order. A heuristic with
  * `expand_partial` takes over instead for main trees when partial expansion
  * is on. The children are passed to SearchImpl::ChildSink (fp_search.cpp),
@@ -198,12 +198,12 @@ struct OutputState {
 };
 
 /**
- * OutputState plus the main tree to split it on, chosen while scoring, for
+ * OutputState plus the main tree to expand it on, chosen while scoring, for
  * the heuristics that scan every tree per state anyway (Basic, Multi): -1
- * if all main trees are resolved. Their split_tree returns it.
+ * if all main trees are resolved. Their expansion_tree returns it.
  */
 struct ScannedOutputState : OutputState {
-    int next_tree = -1;
+    int expansion_tree = -1;
 };
 
 struct LessIsWorse {
@@ -252,10 +252,10 @@ struct OutputStateOpenIsWorse {
 
 /**
  * The leaf whose box refines a child: leaf `node` of main tree `tree`, which
- * the split resolves to that leaf, or of a derived-feature tree
+ * the expansion resolves to that leaf, or of a derived-feature tree
  * (`tree` == -1), which resolves no main tree.
  */
-struct SplitLeaf {
+struct ExpansionLeaf {
     int tree;
     NodeId node;
 };
@@ -294,7 +294,7 @@ struct BasicOutputHeuristic {
         state.gscore = at.base_score(0);
         state.hscore = 0.0;
         state.fscore = 0.0;
-        state.next_tree = -1;
+        state.expansion_tree = -1;
 
         leafiter.use_flatbox(flatbox);
         for (size_t tree_index = 0; tree_index < at.size(); ++tree_index) {
@@ -316,7 +316,7 @@ struct BasicOutputHeuristic {
                 state.hscore += best;
                 if (open_isworse(best_of_best, best)) {
                     best_of_best = best;
-                    state.next_tree = static_cast<int>(tree_index);
+                    state.expansion_tree = static_cast<int>(tree_index);
                 }
             } else {
                 state.gscore += t.leaf_value(leaf_id, 0);
@@ -328,7 +328,7 @@ struct BasicOutputHeuristic {
 
     /** Scores from scratch on the child's flat box. */
     bool score_child(const AddTreeFp& at, const State& /*parent*/,
-                     SplitLeaf /*leaf*/, const BoxWorkspace& box,
+                     ExpansionLeaf /*leaf*/, const BoxWorkspace& box,
                      State& child) {
         return update_scores(at, box.child(), child);
     }
@@ -342,7 +342,9 @@ struct BasicOutputHeuristic {
     }
 
     /** The main tree chosen by update_scores: its best bound. */
-    int split_tree(const State& state) const { return state.next_tree; }
+    int expansion_tree(const State& state) const {
+        return state.expansion_tree;
+    }
 
     /**
      * Factory used by Config::get_search to construct a heuristic from just
@@ -459,16 +461,16 @@ struct MultiOutputHeuristic {
         state.hscore = hc[0] - hc[best_c];
 
         // Set best next tree without considering `best_c`
-        FloatT next_tree_best = OrdLimOpen::worst(open_isworse);
+        FloatT best_value = OrdLimOpen::worst(open_isworse);
         for (size_t tree_index = 0; tree_index < at.size(); ++tree_index) {
             FloatT *hcmin_tree = hcmin + (tree_index * num_leaf_values);
             if (std::isnan(hcmin_tree[0]))
                 continue;
             for (int cc = 1; cc < num_leaf_values; ++cc) {
-                FloatT next_tree_value = hcmin_tree[0] - hcmin_tree[cc];
-                if (open_isworse(next_tree_best, next_tree_value)) {
-                    next_tree_best = next_tree_value;
-                    state.next_tree = static_cast<int>(tree_index);
+                FloatT value = hcmin_tree[0] - hcmin_tree[cc];
+                if (open_isworse(best_value, value)) {
+                    best_value = value;
+                    state.expansion_tree = static_cast<int>(tree_index);
                 }
             }
         }
@@ -483,7 +485,7 @@ struct MultiOutputHeuristic {
 
     /** Scores from scratch on the child's flat box. */
     bool score_child(const AddTreeFp& at, const State& /*parent*/,
-                     SplitLeaf /*leaf*/, const BoxWorkspace& box,
+                     ExpansionLeaf /*leaf*/, const BoxWorkspace& box,
                      State& child) {
         return update_scores(at, box.child(), child);
     }
@@ -497,7 +499,9 @@ struct MultiOutputHeuristic {
     }
 
     /** The main tree chosen by update_scores. */
-    int split_tree(const State& state) const { return state.next_tree; }
+    int expansion_tree(const State& state) const {
+        return state.expansion_tree;
+    }
 
     void initialize_state(const AddTreeFp& at, State& state) {
         for (int i = 0; i < num_leaf_values; ++i) {
@@ -507,7 +511,7 @@ struct MultiOutputHeuristic {
         state.gscore = 0.0;
         state.hscore = 0.0;
         state.fscore = 0.0;
-        state.next_tree = -1;
+        state.expansion_tree = -1;
     }
 
     /** See BasicOutputHeuristic::create -- MultiOutputHeuristic's
@@ -568,8 +572,8 @@ struct PointerOutputState : OutputState {
  * before score_child, so the propagated engineered-feature intervals are in
  * `box.changes()`, and the main trees whose thresholds on an engineered
  * feature they crossed are advanced like for any other refinement.
- * Realizability is the engine's: split_tree returns -1 when all main trees
- * are resolved.
+ * Realizability is the engine's: expansion_tree returns -1 when all main
+ * trees are resolved.
  *
  * PtrT is uint8_t or uint16_t; Config::get_search picks the smallest that
  * fits the largest tree (see `max_num_leaves`).
@@ -835,12 +839,12 @@ struct PointerOutputHeuristic {
      * `residual_tree`. Called when the state is popped: O(T), from its
      * stored pointers.
      */
-    int split_tree(const State& state) const {
+    int expansion_tree(const State& state) const {
         if (state.residual_tree != -1)
             return state.residual_tree;
         using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
         FloatT best_of_best = OrdLim::worst(open_isworse);
-        int split = -1;
+        int best_tree = -1;
         for (size_t i = 0; i < trees_.size(); ++i) {
             PtrT p = state.payload.begin[i];
             if (p == RESOLVED)
@@ -848,10 +852,10 @@ struct PointerOutputHeuristic {
             FloatT best = values_[trees_[i].leaf_offset + p];
             if (open_isworse(best_of_best, best)) {
                 best_of_best = best;
-                split = static_cast<int>(i);
+                best_tree = static_cast<int>(i);
             }
         }
-        return split;
+        return best_tree;
     }
 
     void prepare(const AddTreeFp& at) { build_tables(at); }
@@ -877,7 +881,7 @@ struct PointerOutputHeuristic {
     }
 
     /** Leaf `leaf`'s index into values_ (and leaf_box_begin_). */
-    size_t leaf_index(SplitLeaf leaf) const {
+    size_t leaf_index(ExpansionLeaf leaf) const {
         return node_leaf_[trees_[static_cast<size_t>(leaf.tree)].node_offset
                           + static_cast<size_t>(leaf.node)];
     }
@@ -890,17 +894,17 @@ struct PointerOutputHeuristic {
 
     /** The precomputed box of `leaf` (one interval per feature), used by the
      * engine instead of the leaf's root path. */
-    std::span<const IntervalPairFp> leaf_box(SplitLeaf leaf) const {
+    std::span<const IntervalPairFp> leaf_box(ExpansionLeaf leaf) const {
         return leaf_box_at(leaf_index(leaf));
     }
 
     /**
      * Early cutoff: the bounds of the other trees can only get worse in a
-     * child, so the open score of the child of leaf j of the split tree is
-     * at best `parent.open_score() - v_k + v_j`, with v_k the split tree's
-     * bound in the parent.
+     * child, so the open score of the child of leaf j of the expansion tree
+     * is at best `parent.open_score() - v_k + v_j`, with v_k the expansion
+     * tree's bound in the parent.
      */
-    FloatT child_bound(const State& parent, SplitLeaf leaf) const {
+    FloatT child_bound(const State& parent, ExpansionLeaf leaf) const {
         size_t tree = static_cast<size_t>(leaf.tree);
         FloatT vk = values_[trees_[tree].leaf_offset + parent.payload.begin[tree]];
         return (parent.open_score() - vk) + values_[leaf_index(leaf)];
@@ -922,7 +926,7 @@ struct PointerOutputHeuristic {
      * parent is the payload's single owner (its children store their own),
      * so a residual uses no store memory. Its hscore is updated in O(1).
      *
-     * The residual's split tree stays T (`residual_tree`), although T's
+     * The residual's expansion tree stays T (`residual_tree`), although T's
      * bound is now worse: its box still includes T's excluded leaves, so
      * the other trees keep the parent's (looser) bounds, and expanding it
      * on another tree would split a box with excluded regions into
@@ -935,9 +939,9 @@ struct PointerOutputHeuristic {
      * children: the expansion stops (early cutoff).
      */
     template <typename Sink>
-    void expand_partial(const State& parent, int split,
+    void expand_partial(const State& parent, int expansion_tree,
                         const BoxWorkspace& box, Sink& sink) {
-        size_t tree = static_cast<size_t>(split);
+        size_t tree = static_cast<size_t>(expansion_tree);
         const TreeInfo& info = trees_[tree];
         FloatT vk = values_[info.leaf_offset + parent.payload.begin[tree]];
         FloatT other_bound = parent.open_score() - vk;
@@ -951,7 +955,8 @@ struct PointerOutputHeuristic {
                 break; // the residual's pointer k'
             if (sink.ignore(other_bound + vk))
                 return;
-            sink.child(parent, SplitLeaf{split, leaf_node_[leaf]},
+            sink.child(parent,
+                       ExpansionLeaf{expansion_tree, leaf_node_[leaf]},
                        leaf_box_at(leaf));
         }
 
@@ -962,15 +967,15 @@ struct PointerOutputHeuristic {
 
         State residual = parent;
         residual.hscore = parent.hscore - vk + values_[info.leaf_offset + k];
-        residual.residual_tree = split;
+        residual.residual_tree = expansion_tree;
         sink.payload_data(parent)[tree] = static_cast<PtrT>(k);
         sink.requeue(std::move(residual));
     }
 
     /**
      * Incremental scoring: the child starts from the parent's pointers and
-     * scores, with the split main tree resolved to `leaf` (none for a leaf
-     * of a derived-feature tree). Only the trees with a split threshold
+     * scores, with the main expansion tree resolved to `leaf` (none for a
+     * leaf of a derived-feature tree). Only the trees with a split threshold
      * crossed by the child's refinements (`box.changes()`) are advanced, on
      * the child's flat box. False if such a tree has no overlapping leaf
      * left.
@@ -983,8 +988,9 @@ struct PointerOutputHeuristic {
      * solution's open score is its gscore.
      */
     bool score_child(const AddTreeFp& /*at*/, const State& parent,
-                     SplitLeaf leaf, const BoxWorkspace& box, State& state) {
-        resolve_split_leaf(parent, leaf, state);
+                     ExpansionLeaf leaf, const BoxWorkspace& box,
+                     State& state) {
+        resolve_expansion_leaf(parent, leaf, state);
         for (const Refinement& r : box.changes())
             touch_refinement(r.feat_id, r.from, r.to);
         bool ok = advance_touched(box.child(), state);
@@ -997,9 +1003,9 @@ struct PointerOutputHeuristic {
     }
 
     /** Start the child from its parent's pointers and scores, with the
-     * split main tree resolved to `leaf` (none if `leaf.tree` == -1). */
-    void resolve_split_leaf(const State& parent, SplitLeaf leaf,
-                            State& state) {
+     * main expansion tree resolved to `leaf` (none if `leaf.tree` == -1). */
+    void resolve_expansion_leaf(const State& parent, ExpansionLeaf leaf,
+                                State& state) {
         std::copy(parent.payload.begin, parent.payload.end,
                   scratch_.ptrs.begin());
         state.gscore = parent.gscore;

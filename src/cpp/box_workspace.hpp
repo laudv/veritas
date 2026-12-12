@@ -3,7 +3,7 @@
  *
  * The boxes of one state expansion, as flat boxes in Fp ranks.
  *
- * Expanding a state generates one child per leaf of the split tree that
+ * Expanding a state generates one child per leaf of the expansion tree that
  * overlaps the state's box. Every child's box is the parent's box refined by
  * the intervals of its leaf (and, with feature ensembles, by the bounds of
  * the engineered features that FeatureEnsembles::propagate derives from

@@ -20,8 +20,8 @@
  * - Realizability: when [lo_i, hi_i] lies inside I_i for every i, in
  *   topological order, every input x in the box has E_i(x) in I_i, so the box
  *   is not empty. A state whose main trees are all resolved is a solution
- *   only if its box is realizable; otherwise it is split on a tree of an FE
- *   ensemble (see branch_tree).
+ *   only if its box is realizable; otherwise it is expanded on a tree of an
+ *   FE ensemble (see expansion_tree).
  *
  * The bounds are summed in the order of AddTree::eval (the base score, then
  * the trees in order). Rounding is monotone, so E_i(x) lies in
@@ -211,12 +211,12 @@ public:
 
     /**
      * -1 if `box` is realizable (see the file doc). Otherwise the global
-     * index of the FE tree to split on: the tree with the widest range of
+     * index of the FE tree to expand on: the tree with the widest range of
      * reachable leaf values of the first ensemble, in topological order,
      * whose bound does not lie inside its interval. Splitting upstream first
      * tightens the inputs of the ensembles downstream. `box` was propagated.
      */
-    int branch_tree(const FlatBoxFp& box) {
+    int expansion_tree(const FlatBoxFp& box) {
         for (const Ensemble& e : ens_) {
             Bound b = bound(e, box);
             IntervalFp r = ranks(e, b.lo, b.hi);
@@ -226,7 +226,8 @@ public:
             // A bound outside a propagated interval is not a single value,
             // so some tree has leaves with different values.
             if (b.widest_tree == -1)
-                throw std::logic_error("branch_tree: no tree to split on");
+                throw std::logic_error(
+                    "expansion_tree: no tree to expand on");
             return b.widest_tree;
         }
         return -1;
