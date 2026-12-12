@@ -433,7 +433,7 @@ public:
     //SelfT limit_depth(int max_depth) const;
     /** Compute the variance of the leaf values */
     //FloatT leaf_value_variance() const;
-    /** Construct a new tree with negated leaf values. */
+    /** Construct a new tree with negated leaf values and the same node ids. */
     SelfT negate_leaf_values() const;
 
     /** Map feature -> [list of split values, sorted, unique]. */

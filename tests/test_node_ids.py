@@ -141,6 +141,24 @@ class TestNodeIds(unittest.TestCase):
                 at2.swap_class(2)
                 self.assertSameNodeIds(at[0], at2[0])
 
+    # Copies that rebuild the tree.
+
+    def test_negate_leaf_values(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                at = singleclass_at(order)
+                self.assertSameNodeIds(at[0], at.negate_leaf_values()[0])
+
+    def test_concat_negated(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                at0 = singleclass_at(order)
+                at1 = singleclass_at(order)
+                at = at0.concat_negated(at1)
+                self.assertEqual(len(at), 2)
+                self.assertSameNodeIds(at0[0], at[0])
+                self.assertSameNodeIds(at1[0], at[1])
+
 
 if __name__ == "__main__":
     unittest.main()
