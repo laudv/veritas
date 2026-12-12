@@ -4,12 +4,27 @@
 
 #include <pybind11/pybind11.h>
 #include <pybind11/numpy.h>
+#include <pybind11/warnings.h>
 
 #include <cmath>
 
 
 namespace py = pybind11;
 using namespace veritas;
+
+/** Write `at` as JSON. Warn when the AddTree read back from it would have
+ * different node ids. */
+static std::string to_json_warn_node_ids(const AddTree& at) {
+    if (!at.has_preorder_node_ids())
+        py::warnings::warn(
+            "The node ids of this AddTree are not in left-first preorder. "
+            "An AddTree read from this JSON has different node ids. "
+            "Read the AddTree back before relying on its node ids.",
+            PyExc_UserWarning, 1);
+    std::stringstream s;
+    addtree_to_json(s, at);
+    return s.str();
+}
 
 void init_addtree(py::module &m) {
     py::enum_<AddTreeType>(m, "AddTreeType")
@@ -80,12 +95,9 @@ void init_addtree(py::module &m) {
         .def("concat_negated",
             &AddTree::concat_negated,
             ":ref:`C++ API`")
-        .def("to_json", [](const AddTree &at)
-            {
-                std::stringstream ss;
-                addtree_to_json(ss, at);
-                return ss.str();
-            })
+        .def("to_json", &to_json_warn_node_ids)
+        .def("has_preorder_node_ids", &AddTree::has_preorder_node_ids,
+             "Whether an AddTree read back from JSON has the same node ids.")
         .def_static("from_json", [](const std::string &json)
             {
                 std::stringstream s(json);
@@ -157,11 +169,7 @@ void init_addtree(py::module &m) {
         .def("__str__", [](const AddTree &at)
              { return tostr(at); })
         .def(py::pickle(
-            [](const AddTree &at) { // __getstate__
-                std::stringstream s;
-                addtree_to_json(s, at);
-                return s.str();
-            },
+            &to_json_warn_node_ids, // __getstate__
             [](const std::string &json) { // __setstate__
                 std::stringstream s(json);
                 return addtree_from_json<AddTree>(s);

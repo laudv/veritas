@@ -106,16 +106,15 @@ namespace veritas {
 
         void use_same_id_for(FeatId index1, FeatId index2) { uf_union(index1, index2); }
 
-        /** Replace the feature ids used in the given at by the replacements in this FeatMap. */
+        /** Replace the feature ids used in the given at by the replacements in
+         * this FeatMap. The trees keep their node ids. */
         AddTree transform(const AddTree& at, int instance=0) const {
             instance = clean_instance(instance);
             AddTree new_at(at.num_leaf_values(), at.get_type());
             for (int i = 0; i < at.num_leaf_values(); ++i)
                 new_at.base_score(i) = at.base_score(i);
-            for (const Tree& t : at) {
-                Tree& new_t = new_at.add_tree();
-                transform(t, t.root(), new_t, new_t.root(), instance);
-            }
+            for (const Tree& t : at)
+                new_at.add_tree(transform(t, instance));
 
             return new_at;
         }
@@ -197,25 +196,24 @@ namespace veritas {
         }
 
         /**
-         * Replace the feat_ids in the given AddTree.
+         * Replace the feat_ids in the given tree. The new tree has the same
+         * node ids.
          *
-         * Assumed is that the AddTree uses indexes as feature_ids not yet
+         * Assumed is that the tree uses indexes as feature_ids not yet
          * offset for instance0 or instance1.
          */
-        void transform(const Tree& tn, NodeId n, Tree& tm, NodeId m, int instance) const {
-            if (tn.is_internal(n)) {
-                LtSplit s = tn.get_split(n);
-                FeatId index = get_index(s.feat_id, instance);
-                if (static_cast<size_t>(index) >= feat_ids_.size())
-                    throw std::runtime_error("feature index out of bounds");
-                FeatId feat_id = get_feat_id(index);
-                tm.split(m, {feat_id, s.split_value});
-                transform(tn, tn.right(n), tm, tm.right(m), instance);
-                transform(tn, tn.left(n), tm, tm.left(m), instance);
-            } else {
-                for (int i = 0; i < tn.num_leaf_values(); ++i)
-                    tm.leaf_value(m, i) = tn.leaf_value(n, i);
-            }
+        Tree transform(const Tree& t, int instance) const {
+            Tree new_t = t.copy_structure<Tree>(t.num_leaf_values(),
+                [this, instance](const LtSplit& s) {
+                    FeatId index = get_index(s.feat_id, instance);
+                    if (static_cast<size_t>(index) >= feat_ids_.size())
+                        throw std::runtime_error("feature index out of bounds");
+                    return LtSplit{get_feat_id(index), s.split_value};
+                });
+            for (NodeId id : t.get_leaf_ids())
+                for (int i = 0; i < t.num_leaf_values(); ++i)
+                    new_t.leaf_value(id, i) = t.leaf_value(id, i);
+            return new_t;
         }
     }; // class FeatMap
 

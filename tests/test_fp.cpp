@@ -134,7 +134,7 @@ int test_fp_with_tree1() {
     return result;
 }
 
-int test_invalid_leaf_access() {
+int test_transform_keeps_node_ids() {
     AddTree at(1, AddTreeType::REGR);
     Tree& t = at.add_tree();
 
@@ -154,18 +154,17 @@ int test_invalid_leaf_access() {
     AddTreeFp atfp = m.transform(at);
     const TreeFp& tfp = atfp[0];
 
-    // The node ids of at and atfp are different!!
+    // The tree is split breadth-first, so a left-first preorder copy would
+    // have different node ids. The transformed tree has the same node ids.
 
     std::cout << atfp[0] << std::endl;
 
-    bool result = true
-        && t["l"] == tfp["l"]
-        && t["r"] == tfp["r"]
-        && t["rl"] != tfp["rl"]
-        && t["rr"] != tfp["rr"]
-        ;
+    bool result = tfp.num_nodes() == t.num_nodes();
+    for (auto p : {"", "l", "r", "ll", "lr", "rl", "rr",
+                   "lll", "llr", "lrl", "lrr", "rll", "rlr"})
+        result = result && t[p] == tfp[p];
 
-    std::cout << "test_invalid_leaf_access " << result << std::endl;
+    std::cout << "test_transform_keeps_node_ids " << result << std::endl;
     return result;
 }
 
@@ -206,7 +205,7 @@ int main_fp() {
         && test_fp()
         && test_fp_interval()
         && test_fp_with_tree1()
-        && test_invalid_leaf_access()
+        && test_transform_keeps_node_ids()
         && test_fp_rank_overflow()
         ;
     return !result;

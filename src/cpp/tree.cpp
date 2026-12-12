@@ -122,29 +122,11 @@ GTree<SplitT, ValueT>::prune(const BoxRefT& box) const {
 template <typename SplitT, typename ValueT>
 GTree<SplitT, ValueT>
 GTree<SplitT, ValueT>::negate_leaf_values() const {
-    const GTree<SplitT, ValueT>& tn = *this;
-    GTree<SplitT, ValueT> tm(num_leaf_values());
-
-    std::stack<std::tuple<NodeId, NodeId>,
-        std::vector<std::tuple<NodeId, NodeId>>> stack;
-    stack.push({root(), tm.root()});
-
-    while (stack.size() != 0) {
-        auto [n, m] = stack.top();
-        stack.pop();
-
-        if (tn.is_internal(n)) {
-            tm.split(m, tn.get_split(n));
-            stack.push({tn.right(n), tm.right(m)});
-            stack.push({tn.left(n), tm.left(m)});
-        }
-        else {
-            for (int i = 0; i < nleaf_values_; ++i)
-                tm.leaf_value(m, i) = -tn.leaf_value(n, i);
-        }
-    }
-
-    return tm;
+    GTree<SplitT, ValueT> new_tree(*this); // copy keeps the node ids
+    for (NodeId id : new_tree.get_leaf_ids())
+        for (int i = 0; i < nleaf_values_; ++i)
+            new_tree.leaf_value(id, i) = -new_tree.leaf_value(id, i);
+    return new_tree;
 }
 
 

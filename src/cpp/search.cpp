@@ -718,6 +718,14 @@ private:
         if (index == 0)
             return pop_from_heap_(heap, cmp);
 
+        // The last element: removing it keeps the heap property. Heapifying
+        // would read heap[index], which is past the end after the pop_back.
+        if (index == heap.size() - 1) {
+            T s = std::move(heap.back());
+            heap.pop_back();
+            return s;
+        }
+
         std::swap(heap.back(), heap[index]);
         T s = heap.back();
         heap.pop_back();
