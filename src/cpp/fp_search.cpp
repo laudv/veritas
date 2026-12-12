@@ -502,6 +502,7 @@ private:
                     bound, search.config.ignore_state_when_worse_than))
                 return false;
             ++search.stats.num_states_ignored;
+            ++search.stats.num_states_cut_off;
             return true;
         }
     };

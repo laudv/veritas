@@ -19,13 +19,13 @@
   std::variant+visitor) so adding a heuristic requires touching one place
   instead of four (get_search switch, reuse_heuristic switch, bindings enum,
   formerly heuristics.hpp).
-- [ ] Break up `Config` (fp_search.hpp:47-133) into sub-structs by concern:
+- [ ] Break up `Config` (fp_search.hpp) into sub-structs by concern:
   memory/allocation tuning, stopping criteria, heuristic-specific knobs
   (e.g. `multi_ignore_state_when_class0_worse_than` shouldn't exist outside
   multiclass configs).
 - [ ] Fix `Search`/`SearchImpl` ownership: `shared_ptr<Search>` and the
   virtual destructor exist only to satisfy pybind11 lifetime needs
-  (fp_search.hpp:213 comment). Confine that to the bindings layer (adapter)
+  (`~Search` comment in fp_search.hpp). Confine that to the bindings layer (adapter)
   and let core C++ use `unique_ptr` semantics.
 - [ ] Give `NodeId`/`FeatId` distinct types instead of both being plain
   `int` (basics.hpp) — currently nothing stops swapping them at a call site.
@@ -35,7 +35,7 @@
   distinguishing debug-only `VERITAS_SANITY_CHECKS` asserts from always-on
   input validation.
 - [ ] Remove stray `std::cout` debug print in `Search`'s constructor before
-  the config-error throw (fp_search.cpp:576-578).
+  the config-error throw (`config.max_memory << " vs "`, fp_search.cpp).
 - [ ] Remove commented-out dead functions left from incomplete refactors:
   `limit_depth`, `leaf_value_variance` in tree.cpp/addtree.hpp.
 
@@ -267,9 +267,10 @@
 - [x] `push_solution_` kept the solution list sorted by insertion sort, which
   is quadratic: focal search finds solutions in roughly improving order.
   Now sorted lazily (sorted prefix + merge on access).
-- [ ] (Lower priority) Box construction per new leaf copies the whole parent
-  box and refines it via a linear `find_if`+`vector::insert` per ancestor
-  split (fp_search.cpp, box.hpp) -- O(depth*B) per new state. With the
+- [ ] (Lower priority) Box construction per kept child
+  (`SearchImpl::store_child_`) copies the whole parent box and refines it
+  with a linear `get_or_insert` (find + `vector::insert`) per entry of
+  `box_.changes()` (box.hpp) -- O(changes*B) per stored state. With the
   O(T*L) rescan fixed, measure whether this now matters.
 - [ ] (Lowest priority) `pop_from_focal_` (fp_search.cpp) rebuilds the
   bounded focal-list heap from scratch every `step_()` (`focal_.clear()` +
@@ -351,12 +352,16 @@ BMI does not match their height and weight.
   design above.
 - [ ] Incremental FE bounds: `FeatureEnsembles::bound` scans the reachable
   leaves of every tree of a dirty ensemble, and `branch_tree` scans all FE
-  ensembles for every child whose main trees are all resolved. Pointer-style
+  ensembles for every kept child whose main trees are all resolved
+  (`SearchImpl::split_derived_if_unrealizable_`). Pointer-style
   sorted min/max leaf pointers per FE tree would make this incremental; this
   is the next bottleneck with the pointer heuristic once FE ensembles are
   large.
-- [ ] Not tested with the multiclass heuristics (they share
-  `expand_from_box` and `fe_next_tree` with the tested ones).
+- [ ] Not tested with the multiclass heuristic (MULTI_MAX_MAX_OUTPUT_DIFF):
+  tests/test_feature_ensembles.py covers basic and pointer only. The
+  engine does the expansion, propagation and realizability for every
+  heuristic (fp_search.cpp), so the multiclass heuristic shares that code,
+  but its scoring of FE-refined boxes is unchecked against a brute force.
 - [ ] Revisit CASE2 (constraint-encoding supporting ensembles) once CASE1
   lands -- expected to differ mainly in what "resolved" means (predicate
   satisfaction vs. bound realizability) and in solution semantics (gating

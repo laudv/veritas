@@ -7,6 +7,14 @@ a refactoring that promises the same search; the time column shows its
 cost. Each search is repeated --repeats times; `time` is the fastest run,
 `time_max` the slowest, to show the run-to-run spread.
 
+The *_cut settings set Config.ignore_state_when_worse_than to
+`out - CUT_FRAC * (root - out)`, with `out` the output and `root` the root
+bound of the "pointer" search of the same point and direction: a threshold
+on the worse side of the optimum, so that states are ignored (with the
+pointer heuristic mostly before they are scored, the early cutoff) and the
+optimum is still found. `ignored` and `cut_off` are the
+stats.num_states_ignored and stats.num_states_cut_off of the search.
+
 With --compare, the new rows are checked against an earlier CSV: a
 difference in a deterministic column is reported per row, and the time
 ratio new/old is summarized per heuristic setting.
@@ -29,17 +37,29 @@ from veritas import Config, FeatureEnsemble, HeuristicType, Interval
 
 DETERMINISTIC = ["steps", "solutions", "output", "status"]
 
-# name -> (heuristic per direction, focal_eps, partial_expansion)
+# name -> (heuristic per direction, focal_eps, partial_expansion, cut)
+# The *_cut settings need "pointer" to run before them (see run_all).
 SETTINGS = {
     "basic": ({"max": HeuristicType.MAX_OUTPUT,
-               "min": HeuristicType.MIN_OUTPUT}, 1.0, False),
+               "min": HeuristicType.MIN_OUTPUT}, 1.0, False, False),
     "pointer": ({"max": HeuristicType.MAX_POINTER_OUTPUT,
-                 "min": HeuristicType.MIN_POINTER_OUTPUT}, 1.0, False),
+                 "min": HeuristicType.MIN_POINTER_OUTPUT}, 1.0, False, False),
     "pointer_partial": ({"max": HeuristicType.MAX_POINTER_OUTPUT,
-                         "min": HeuristicType.MIN_POINTER_OUTPUT}, 1.0, True),
+                         "min": HeuristicType.MIN_POINTER_OUTPUT},
+                        1.0, True, False),
     "pointer_focal": ({"max": HeuristicType.MAX_POINTER_OUTPUT,
-                       "min": HeuristicType.MIN_POINTER_OUTPUT}, 0.8, False),
+                       "min": HeuristicType.MIN_POINTER_OUTPUT},
+                      0.8, False, False),
+    "basic_cut": ({"max": HeuristicType.MAX_OUTPUT,
+                   "min": HeuristicType.MIN_OUTPUT}, 1.0, False, True),
+    "pointer_cut": ({"max": HeuristicType.MAX_POINTER_OUTPUT,
+                     "min": HeuristicType.MIN_POINTER_OUTPUT},
+                    1.0, False, True),
+    "pointer_focal_cut": ({"max": HeuristicType.MAX_POINTER_OUTPUT,
+                           "min": HeuristicType.MIN_POINTER_OUTPUT},
+                          0.8, False, True),
 }
+CUT_FRAC = 0.1
 
 
 def models():
@@ -67,11 +87,14 @@ def models():
         [FeatureEnsemble(E_at, 10)], X
 
 
-def run_once(at, fes, box, h, eps, partial, max_steps):
+def run_once(at, fes, box, h, eps, partial, threshold, max_steps):
     config = Config(h)
     config.focal_eps = eps
     config.partial_expansion = partial
+    if threshold is not None:
+        config.ignore_state_when_worse_than = threshold
     s = config.get_search(at, box, fes)
+    root = s.current_bounds().top_of_open
     t0 = time.perf_counter()
     status = "opt"
     while not s.is_optimal():
@@ -86,7 +109,9 @@ def run_once(at, fes, box, h, eps, partial, max_steps):
     t = time.perf_counter() - t0
     out = s.get_solution(0).output if s.num_solutions() > 0 else float("nan")
     return dict(steps=s.stats.num_steps, solutions=s.num_solutions(),
-                output=f"{out:.9g}", status=status, time=t)
+                output=f"{out:.9g}", status=status, time=t,
+                ignored=s.stats.num_states_ignored,
+                cut_off=s.stats.num_states_cut_off, root=root, out=out)
 
 
 def run_all(args):
@@ -98,15 +123,24 @@ def run_all(args):
             box = [(i, Interval(v - args.radius, v + args.radius))
                    for i, v in enumerate(x)]
             for d in ("max", "min"):
-                for sname, (hs, eps, partial) in SETTINGS.items():
+                threshold = None
+                for sname, (hs, eps, partial, cut) in SETTINGS.items():
+                    if cut and threshold is None:
+                        continue  # the pointer search found no solution
                     rs = [run_once(at, fes, box, hs[d], eps, partial,
+                                   threshold if cut else None,
                                    args.max_steps)
                           for _ in range(args.repeats)]
+                    if sname == "pointer" and rs[0]["solutions"] > 0:
+                        out, root = rs[0]["out"], rs[0]["root"]
+                        threshold = out - CUT_FRAC * (root - out)
                     times = [r["time"] for r in rs]
                     row = dict(model=name, point=p, dir=d, setting=sname,
                                **{k: rs[0][k] for k in DETERMINISTIC},
                                time=f"{min(times):.4f}",
-                               time_max=f"{max(times):.4f}")
+                               time_max=f"{max(times):.4f}",
+                               ignored=rs[0]["ignored"],
+                               cut_off=rs[0]["cut_off"])
                     if any(r[k] != rs[0][k] for r in rs for k in DETERMINISTIC):
                         row["status"] += "_NONDETERMINISTIC"
                     print(",".join(str(v) for v in row.values()), flush=True)

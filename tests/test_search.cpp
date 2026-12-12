@@ -736,11 +736,15 @@ int test_pointer_lockstep(const char *filename) {
 }
 
 /**
- * Early cutoff of PointerOutputHeuristic::expand: with
+ * Early cutoff (the pointer heuristic's child_bound): with
  * ignore_state_when_worse_than set, the pointer search must still ignore the
- * same states as the basic search. The threshold is placed on the worse side
- * of the optimum, at a fraction of the root bound's distance to it, so that
- * states are ignored, but solutions are still found.
+ * same states as the basic search (compare_lockstep). The threshold is
+ * placed on the worse side of the optimum, at a fraction of the root bound's
+ * distance to it, so that states are ignored, but solutions are still found.
+ *
+ * The cutoff must actually happen: the pointer search ignores some children
+ * before scoring them (stats.num_states_cut_off), the basic search, which
+ * has no child_bound, none.
  */
 int test_pointer_cutoff(const char *filename) {
     std::cout << "\n\n===========================\n\n";
@@ -771,12 +775,22 @@ int test_pointer_cutoff(const char *filename) {
         }
 
         // The cutoff must actually happen.
-        Config pcfg(ph);
-        pcfg.stop_when_optimal = false;
-        pcfg.ignore_state_when_worse_than = opt - 0.1 * (root - opt);
-        auto p = pcfg.get_search(at, {});
-        p->steps(1000);
-        result = result && p->stats.num_states_ignored > 0;
+        auto run = [&](HeuristicType ht) {
+            Config c(ht);
+            c.stop_when_optimal = false;
+            c.ignore_state_when_worse_than = opt - 0.1 * (root - opt);
+            auto s = c.get_search(at, {});
+            s->steps(1000);
+            return s->stats;
+        };
+        Statistics sb = run(h), sp = run(ph);
+        std::cout << "  cut off / ignored: basic " << sb.num_states_cut_off
+            << " / " << sb.num_states_ignored << ", pointer "
+            << sp.num_states_cut_off << " / " << sp.num_states_ignored
+            << std::endl;
+        result = result && sb.num_states_cut_off == 0
+            && sp.num_states_cut_off > 0
+            && sp.num_states_cut_off <= sp.num_states_ignored;
     }
 
     std::cout << "test_pointer_cutoff " << filename << " " << result << std::endl;

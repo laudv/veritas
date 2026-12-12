@@ -165,6 +165,13 @@ struct Config {
 struct Statistics {
     size_t num_steps = 0;
     size_t num_states_ignored = 0;
+
+    /** Children ignored before they were scored, because a heuristic's
+     * bound on their open score was already worse than
+     * Config::ignore_state_when_worse_than (early cutoff, see child_bound in
+     * heuristics.hpp). Included in `num_states_ignored`. */
+    size_t num_states_cut_off = 0;
+
     size_t num_update_scores_fails = 0;
 
     /** States visited in focal lists, summed over all steps (0 when the
