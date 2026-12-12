@@ -14,9 +14,14 @@ Each test builds the same tree in two split orders:
 - `bfs`: breadth-first. A hand-built tree can have this order.
 
 and checks that the copy has the same node id at every position in the tree.
+
+Not covered: `prune` gives new node ids, and JSON (and pickle, which uses JSON)
+stores no node ids; see `test_json`.
 """
 
+import pickle
 import unittest
+import warnings
 
 import numpy as np
 
@@ -220,6 +225,39 @@ class TestNodeIds(unittest.TestCase):
                         x = point_in_box(sol.box(), num_features=3)
                         leaf = at[0].eval_node(x, at[0].root())[0]
                         self.assertEqual(search.get_solution_nodes(i), [leaf])
+
+    # Writing to JSON keeps no node ids: reading gives left-first preorder ids.
+    # Writing warns when that changes the node ids.
+
+    def test_has_preorder_node_ids(self):
+        self.assertTrue(singleclass_at("preorder").has_preorder_node_ids())
+        self.assertFalse(singleclass_at("bfs").has_preorder_node_ids())
+
+    def assertRoundTrip(self, order, round_trip):
+        at = singleclass_at(order)
+        if order == "preorder":
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                at2 = round_trip(at)
+            self.assertSameNodeIds(at[0], at2[0])
+        else:
+            with self.assertWarnsRegex(UserWarning, "node ids"):
+                at2 = round_trip(at)
+            self.assertNotEqual(node_ids_by_path(at[0]), node_ids_by_path(at2[0]))
+            self.assertSameNodeIds(singleclass_at("preorder")[0], at2[0])
+        self.assertTrue(at2.has_preorder_node_ids())
+        x = np.array([[a, b, c] for a in [-0.5, 0.5, 1.5] for b in [0.5, 1.5] for c in [0.5, 1.5]])
+        self.assertTrue(np.array_equal(at.eval(x), at2.eval(x)))
+
+    def test_json(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                self.assertRoundTrip(order, lambda at: AddTree.from_json(at.to_json()))
+
+    def test_pickle(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                self.assertRoundTrip(order, lambda at: pickle.loads(pickle.dumps(at)))
 
 
 def point_in_box(box, num_features):

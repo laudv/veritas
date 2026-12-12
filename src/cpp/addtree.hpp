@@ -161,6 +161,15 @@ public:
     size_t num_leafs() const;
     int max_depth() const;
 
+    /** Whether all trees have left-first preorder node ids.
+     * @see `GTree::has_preorder_node_ids`. */
+    inline bool has_preorder_node_ids() const {
+        for (const TreeT& t : trees_)
+            if (!t.has_preorder_node_ids())
+                return false;
+        return true;
+    }
+
     inline AddTreeType get_type() const { return at_type_; }
 
     /** Map feature -> [list of split values, sorted, unique]. */

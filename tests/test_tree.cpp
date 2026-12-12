@@ -325,6 +325,8 @@ int test_split_order() {
     int result = true
         && order == expected_order
         && t["lll"] == 7 && t["rl"] == 5
+        && !t.has_preorder_node_ids()
+        && t.negate_leaf_values().has_preorder_node_ids() == false
         && u.num_nodes() == t.num_nodes()
         && u.num_leaf_values() == 2
         ;
@@ -334,6 +336,14 @@ int test_split_order() {
         result = result && u.get_split(id) == t.get_split(id);
     for (NodeId id : u.get_leaf_ids())
         result = result && u.leaf_value(id, 0) == 0.0 && u.leaf_value(id, 1) == 0.0;
+
+    // Split in left-first preorder.
+    Tree v(1);
+    v.split(v[""], {0, 1.0});
+    v.split(v["l"], {1, 1.0});
+    v.split(v["ll"], {0, 0.0});
+    v.split(v["r"], {2, 1.0});
+    result = result && v.has_preorder_node_ids() && Tree(1).has_preorder_node_ids();
 
     std::cout << "test_split_order " << result << std::endl;
     return result;

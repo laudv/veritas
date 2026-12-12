@@ -402,6 +402,28 @@ public:
         return new_tree;
     }
 
+    /**
+     * Whether the node ids are those of a tree split in left-first preorder,
+     * the order used by the converters and by the JSON reader. Only then does
+     * a tree read back from JSON have the same node ids.
+     */
+    bool has_preorder_node_ids() const {
+        NodeId next_left = 1; // the k-th split creates node 2k+1
+        std::vector<NodeId> stack = {root()};
+        while (!stack.empty()) {
+            NodeId id = stack.back();
+            stack.pop_back();
+            if (is_internal(id)) {
+                if (left(id) != next_left)
+                    return false;
+                next_left += 2;
+                stack.push_back(right(id));
+                stack.push_back(left(id));
+            }
+        }
+        return true;
+    }
+
     /** `copy_structure` into a tree of the same type, keeping the splits. */
     SelfT copy_structure_same_splits(int num_leaf_values) const {
         return copy_structure<SelfT>(num_leaf_values,
