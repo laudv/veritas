@@ -11,6 +11,7 @@
 #include "basics.hpp"
 #include "block_store.hpp"
 #include "box.hpp"
+#include "box_workspace.hpp"
 #include "heuristics.hpp"
 #include "leafiter.hpp"
 #include "tree.hpp"
@@ -91,6 +92,12 @@ private:
     mutable LeafIter<TreeFp> leafiter_;
     BoxFp::BufT boxbuf_; // buffer to construct box of new state
 
+    // The expansion of one state, see expand_
+    LeafIter<TreeFp> expand_iter_; // builds the parent's flat box, iterates the leaves of an FE tree
+    BoxWorkspace box_; // the parent's and the child's flat box
+    std::vector<IntervalPairFp> path_; // the root path of a leaf of an FE tree
+    size_t num_box_features_; // box_ has an interval for every feature of the main trees and the FE ensembles
+
     bool is_oom_;
 
 public:
@@ -108,6 +115,10 @@ public:
         , best_solution_{0}
         , leafiter_{}
         , boxbuf_{}
+        , expand_iter_{}
+        , box_{}
+        , path_{}
+        , num_box_features_{0}
         , is_oom_{false}
         , heuristic{std::move(h)}
     {
@@ -237,6 +248,9 @@ private:
 
     void init_() {
         heuristic->prepare(atfp_);
+        num_box_features_ = std::max(
+                static_cast<size_t>(atfp_.get_maximum_feat_id()) + 1,
+                fes_.num_features());
         if (prune_box_infeasible_) {
             ++stats.num_fe_infeasible;
             return;
@@ -311,56 +325,50 @@ private:
         return reason;
     }
 
-    void expand_(const State& state) {
-        //std::cout << "EXPANDING o=" << state.open_score()
-        //          << ", f=" << state.focal_score()
-        //          << ", next=" << state.next_tree
-        //          << ", t=" << time_since_start() << "s"
-        //          << ", m=" << (get_used_memory()/1024.0/1024.0) << "mb"
-        //          << std::endl;
+    /**
+     * Generate the children of `parent` (see heuristics.hpp): load the
+     * parent's flat box into box_, then expand on the parent's next_tree,
+     * a main tree (the heuristic) or an FE tree (expand_derived_).
+     */
+    void expand_(const State& parent) {
+        expand_iter_.clear(); // the sink may have thrown BlockStoreOOM mid-iteration
+        expand_iter_.setup_flatbox(parent.box, prune_box_);
+        box_.load(expand_iter_.flatbox, num_box_features_);
+
         ChildSink sink{*this};
-        heuristic->expand(atfp_, fes_, prune_box_, state, sink);
+        if (static_cast<size_t>(parent.next_tree) < atfp_.size())
+            heuristic->expand(atfp_, fes_, parent, box_, sink);
+        else
+            expand_derived_(parent, sink);
     }
 
     /**
-     * The search's side of Heuristic::expand, see expand_from_box
-     * (heuristics.hpp).
+     * The search's side of Heuristic::expand (see heuristics.hpp).
      */
     struct ChildSink {
         SearchImpl& search;
 
         /**
-         * The parent's box refined by the child's refinements `changes`
-         * (see BoxWorkspace::changes), in `boxbuf_`: valid until the next
-         * make_box call. push stores it.
+         * The child of `parent` whose box is the parent's box refined by
+         * `ivals`, the box or root path of `leaf`: refine box_'s child,
+         * propagate the FE bounds, score it with the heuristic, push it to
+         * open if it is kept, and restore box_. Only a kept child stores its
+         * box, made from box_.changes(), and the heuristic's payload.
          */
-        BoxRefFp make_box(const State& parent,
-                          std::span<const Refinement> changes) {
-            auto& boxbuf = search.boxbuf_;
-            boxbuf.clear();
-            std::copy(parent.box.begin(), parent.box.end(),
-                      std::back_inserter(boxbuf));
-
-            BoxFp box{boxbuf};
-            for (const Refinement& r : changes)
-                box.refine_box(r.feat_id, r.to);
-
-            return BoxRefFp(boxbuf.begin(), boxbuf.end());
-        }
-
-        /**
-         * Push a scored child whose box was made by the last make_box call.
-         * Only a child that is pushed to open stores its box and the
-         * heuristic's payload.
-         */
-        void push(State&& child, bool success) {
-            if (!search.keep_state_(child, success))
-                return;
-            auto ref = search.store_.store(
-                    search.boxbuf_, search.get_remaining_unallocated_memory_());
-            child.box = BoxRefFp(ref.begin, ref.end);
-            search.store_payload_(child);
-            search.push_to_open_(std::move(child));
+        void child(const State& parent, SplitLeaf leaf,
+                   std::span<const IntervalPairFp> ivals) {
+            BoxWorkspace& box = search.box_;
+            box.apply(ivals);
+            if (!search.fes_.propagate(box)) {
+                ++search.stats.num_fe_infeasible;
+            } else {
+                State child;
+                bool success = search.heuristic->score_child(
+                        search.atfp_, search.fes_, parent, leaf, box, child);
+                if (search.keep_state_(child, success))
+                    search.store_child_(parent, std::move(child));
+            }
+            box.restore();
         }
 
         /**
@@ -381,12 +389,6 @@ private:
             return search.payload_store_.mutable_data(state.payload);
         }
 
-        /** Count a child that the heuristic dropped because an FE bound
-         * emptied its box (see FeatureEnsembles::propagate). */
-        void infeasible() {
-            ++search.stats.num_fe_infeasible;
-        }
-
         /**
          * True if a child whose open score is at best `bound` would be
          * ignored (see Config::ignore_state_when_worse_than); it is then
@@ -400,6 +402,43 @@ private:
             return true;
         }
     };
+
+    /**
+     * Expand `parent` on the FE tree `parent.next_tree`: one child per leaf
+     * of the FE tree that overlaps the parent's box, in LeafIter order,
+     * refined by the leaf's root path. No main tree is resolved. FE leaf
+     * values are not bounds on the output, so there is no early cutoff and
+     * no partial expansion.
+     */
+    void expand_derived_(const State& parent, ChildSink& sink) {
+        const TreeFp& t = fes_.tree(
+                static_cast<size_t>(parent.next_tree) - atfp_.size());
+        expand_iter_.setup_tree(t);
+        for (NodeId n = expand_iter_.next(); n != -1; n = expand_iter_.next()) {
+            path_.clear();
+            append_root_path(t, n, path_);
+            sink.child(parent, SplitLeaf{-1, n}, path_);
+        }
+    }
+
+    /**
+     * Store the box of a kept child, the parent's box refined by
+     * box_.changes(), and the heuristic's payload, and push the child to
+     * open. May throw BlockStoreOOM.
+     */
+    void store_child_(const State& parent, State&& child) {
+        boxbuf_.clear();
+        std::copy(parent.box.begin(), parent.box.end(),
+                  std::back_inserter(boxbuf_));
+        BoxFp box{boxbuf_};
+        for (const Refinement& r : box_.changes())
+            box.refine_box(r.feat_id, r.to);
+
+        auto ref = store_.store(boxbuf_, get_remaining_unallocated_memory_());
+        child.box = BoxRefFp(ref.begin, ref.end);
+        store_payload_(child);
+        push_to_open_(std::move(child));
+    }
 
     State pop_from_open_() {
         return pop_from_heap_(open_, heuristic->open_isworse);
