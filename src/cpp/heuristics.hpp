@@ -26,9 +26,9 @@
  * - `void prepare(const AddTreeFp& at)`: called once, before `score_root`,
  *   with the ensemble in Fp ranks. A heuristic that precomputes tables
  *   builds them here.
- * - `bool score_root(at, fes, prune_box, State& root)`: scores the root
- *   state, whose box is empty (only the prune box applies). False drops the
- *   root (counted in `stats.num_update_scores_fails`).
+ * - `bool score_root(at, fes, flatbox, State& root)`: scores the root
+ *   state, whose box is empty: its flat box `flatbox` is the prune box. False
+ *   drops the root (counted in `stats.num_update_scores_fails`).
  * - `bool score_child(at, fes, parent, SplitLeaf leaf, box, State& child)`:
  *   scores the child of `parent` whose flat box is `box.child()` (the prune
  *   box included). `box.changes()` are its refinements of the parent's flat
@@ -43,7 +43,14 @@
  *
  * `fes` is the search's FeatureEnsembles (see feature_ensembles.hpp; empty
  * if there are none). The engine passes it to each call, like the ensemble
- * `at` and the prune box.
+ * `at`.
+ *
+ * Flat boxes: the engine builds every flat box that it passes to a
+ * heuristic (the root's, `box.parent()` and `box.child()`) as the prune box
+ * intersected with a state's box, with an interval for every feature that a
+ * main tree splits on or that an FE ensemble reads or defines (see
+ * SearchImpl::load_box_). A heuristic may index them by any such feature
+ * without a bounds check.
  *
  * Feature-engineering (FE) ensembles: a state whose main trees are all
  * resolved is a solution only if its box is realizable (see
@@ -368,9 +375,8 @@ public:
     void prepare(const AddTreeFp& /*at*/) {}
 
     bool score_root(const AddTreeFp& at, FeatureEnsembles& fes,
-                    const FlatBoxFp& prune_box, State& root) {
-        leafiter.setup_flatbox(root.box, prune_box);
-        return update_scores(at, fes, leafiter.flatbox, root);
+                    const FlatBoxFp& flatbox, State& root) {
+        return update_scores(at, fes, flatbox, root);
     }
 
     /** No tree left to split on: the main trees are resolved and the box
@@ -586,9 +592,8 @@ public:
     void prepare(const AddTreeFp& /*at*/) {}
 
     bool score_root(const AddTreeFp& at, FeatureEnsembles& fes,
-                    const FlatBoxFp& prune_box, State& root) {
-        leafiter.setup_flatbox(root.box, prune_box);
-        return update_scores(at, fes, leafiter.flatbox, root);
+                    const FlatBoxFp& flatbox, State& root) {
+        return update_scores(at, fes, flatbox, root);
     }
 
     /** No tree left to split on: the main trees are resolved and the box
@@ -698,8 +703,7 @@ struct PointerOutputHeuristic {
 
     OutputStateOpenIsWorse<OpenIsWorseT> open_isworse;
     FocalIsWorseT focal_isworse;
-    // Builds the root's flatbox (score_root), and iterates the leaves of the
-    // expanded tree (expand).
+    // Iterates the leaves of the expanded tree (expand).
     LeafIter<TreeFp> leafiter;
 
     /** One internal node in a per-feature list, sorted by rank. */
@@ -900,20 +904,20 @@ struct PointerOutputHeuristic {
             touch(rank_offset(f, to_hi), rank_offset(f, from_hi));
     }
 
-    IntervalFp box_interval(const FlatBoxFp& flatbox, FeatId f) const {
-        return static_cast<size_t>(f) < flatbox.size() ? flatbox[f] : IntervalFp();
-    }
+    // `flatbox` has an interval for every feature (see the file doc), so
+    // the leaf tests below index it without a bounds check: they run in the
+    // innermost loop of advance.
 
     bool leaf_overlaps(size_t leaf, const FlatBoxFp& flatbox) const {
         for (const IntervalPairFp& p : leaf_box(leaf))
-            if (!box_interval(flatbox, p.feat_id).overlaps(p.interval))
+            if (!flatbox[p.feat_id].overlaps(p.interval))
                 return false;
         return true;
     }
 
     bool leaf_contains(size_t leaf, const FlatBoxFp& flatbox) const {
         for (const IntervalPairFp& p : leaf_box(leaf)) {
-            IntervalFp d = box_interval(flatbox, p.feat_id);
+            const IntervalFp& d = flatbox[p.feat_id];
             if (d.lo < p.interval.lo || d.hi > p.interval.hi)
                 return false;
         }
@@ -983,18 +987,17 @@ struct PointerOutputHeuristic {
     /** From-scratch computation of the root's pointers and scores. Children
      * are scored incrementally, see score_child. */
     bool score_root(const AddTreeFp& at, FeatureEnsembles& fes,
-                    const FlatBoxFp& prune_box, State& state) {
-        leafiter.setup_flatbox(state.box, prune_box);
+                    const FlatBoxFp& flatbox, State& state) {
         std::fill(scratch_.ptrs.begin(), scratch_.ptrs.end(), PtrT{0});
         state.gscore = at.base_score(0);
         state.fscore = 0;
         for (size_t i = 0; i < trees_.size(); ++i) {
-            if (!advance(i, leafiter.flatbox, state)) {
+            if (!advance(i, flatbox, state)) {
                 state.hscore = Limits<FloatT>::max;
                 return false;
             }
         }
-        return finalize_state(fes, leafiter.flatbox, state);
+        return finalize_state(fes, flatbox, state);
     }
 
     /** The box of leaf `leaf` (index into values_), see leaf_boxes_. */

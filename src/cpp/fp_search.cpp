@@ -256,7 +256,8 @@ private:
             return;
         }
         State initial_state;
-        bool success = heuristic->score_root(atfp_, fes_, prune_box_,
+        load_box_(initial_state);
+        bool success = heuristic->score_root(atfp_, fes_, box_.parent(),
                                              initial_state);
         if (success)
             store_payload_(initial_state);
@@ -326,14 +327,23 @@ private:
     }
 
     /**
+     * Load the flat box of `state`, the prune box intersected with its box,
+     * into box_ as the parent, with an interval for each of the
+     * num_box_features_ features (see the file doc of heuristics.hpp).
+     */
+    void load_box_(const State& state) {
+        expand_iter_.setup_flatbox(state.box, prune_box_);
+        box_.load(expand_iter_.flatbox, num_box_features_);
+    }
+
+    /**
      * Generate the children of `parent` (see heuristics.hpp): load the
      * parent's flat box into box_, then expand on the parent's next_tree,
      * a main tree (the heuristic) or an FE tree (expand_derived_).
      */
     void expand_(const State& parent) {
         expand_iter_.clear(); // the sink may have thrown BlockStoreOOM mid-iteration
-        expand_iter_.setup_flatbox(parent.box, prune_box_);
-        box_.load(expand_iter_.flatbox, num_box_features_);
+        load_box_(parent);
 
         ChildSink sink{*this};
         if (static_cast<size_t>(parent.next_tree) < atfp_.size())
