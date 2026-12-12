@@ -1,9 +1,9 @@
 /**
- * \file fp_search.cpp
+ * \file search.cpp
  *
- * The search engine. Search (fp_search.hpp) is the public interface, in
+ * The search engine. Search (search.hpp) is the public interface, in
  * float values; SearchImpl<H> runs the search for heuristic H
- * (heuristics.hpp), chosen at run time by visit_heuristic. The engine works
+ * (heuristic.hpp), chosen at run time by visit_heuristic. The engine works
  * in Fp ranks: Search::Search maps the ensemble, the prune box and the FE
  * ensembles with an FpMap.
  *
@@ -37,14 +37,15 @@
  * Author: Laurens Devos
 */
 
-#include "fp_search.hpp"
+#include "search.hpp"
 #include "addtree.hpp"
 #include "basics.hpp"
 #include "block_store.hpp"
 #include "box.hpp"
 #include "box_workspace.hpp"
-#include "feature_ensembles.hpp"
-#include "heuristics.hpp"
+#include "derived_features.hpp"
+#include "heuristic_basic.hpp"
+#include "heuristic_incremental.hpp"
 #include "leafiter.hpp"
 #include "tree.hpp"
 
@@ -148,7 +149,7 @@ private:
     struct ChildSink;
 
 public:
-    // The optional heuristic members that expand_ uses, see heuristics.hpp
+    // The optional heuristic members that expand_ uses, see heuristic.hpp
     // (checked for the pointer heuristics below visit_heuristic)
     static constexpr bool HAS_CHILD_BOUND = requires(
             const Heuristic& h, const State& s, ExpansionLeaf l) {
@@ -370,7 +371,7 @@ private:
         load_box_(state);
         int tree = expansion_tree_(state);
 
-        if (tree == -1) { // no tree left to expand on, see heuristics.hpp
+        if (tree == -1) { // no tree left to expand on, see heuristic.hpp
             push_solution_(std::move(state));
 
         } else {
@@ -424,7 +425,7 @@ private:
     /**
      * Load the flat box of `state`, the prune box intersected with its box,
      * into box_ as the parent, with an interval for each of the
-     * num_box_features_ features (see the file doc of heuristics.hpp).
+     * num_box_features_ features (see the file doc of heuristic.hpp).
      */
     void load_box_(const State& state) {
         expand_iter_.clear(); // an exception may have left it mid-iteration
@@ -437,7 +438,7 @@ private:
      * heuristic's expansion_tree, or, if all main trees are resolved (-1)
      * and the box is not realizable, the FE tree that
      * FeatureEnsembles::expansion_tree picks, numbered `at.size() + g`. -1:
-     * the state is a solution (see "Expansion tree" in heuristics.hpp).
+     * the state is a solution (see "Expansion tree" in heuristic.hpp).
      */
     int expansion_tree_(const State& state) {
         int tree = heuristic->expansion_tree(state);
@@ -449,7 +450,7 @@ private:
 
     /**
      * Generate the children of `parent`, whose flat box is loaded in box_
-     * (see "Expansion" in heuristics.hpp): one child per leaf of the
+     * (see "Expansion" in heuristic.hpp): one child per leaf of the
      * expansion tree `tree` (see expansion_tree_) that overlaps the parent's
      * flat box, in LeafIter order. A leaf of a main tree resolves that tree
      * (ExpansionLeaf::tree); a leaf of an FE tree resolves none. The
@@ -506,7 +507,7 @@ private:
 
     /**
      * Generates the children of a state, for expand_ and a heuristic's
-     * expand_partial (see heuristics.hpp).
+     * expand_partial (see heuristic.hpp).
      */
     struct ChildSink {
         SearchImpl& search;
@@ -807,7 +808,7 @@ namespace {
 // Tags the concrete heuristic type for a HeuristicType so it can be passed
 // to a generic lambda (auto tag -> typename decltype(tag)::type). This is
 // the single place mapping HeuristicType to its heuristic class -- adding a
-// new heuristic means adding one enum value (fp_search.hpp), one case here,
+// new heuristic means adding one enum value (search.hpp), one case here,
 // and one pybind value (bindings/search.cpp).
 template <typename H> struct HeuristicTag { using type = H; };
 
@@ -848,7 +849,7 @@ static auto visit_heuristic(HeuristicType h, F&& f, const AddTree *at = nullptr)
 
 /*
  * The pointer heuristics provide every optional heuristic member (see
- * heuristics.hpp). A member whose name or signature no longer matches the
+ * heuristic.hpp). A member whose name or signature no longer matches the
  * engine's requires check silently drops out of the expansion: the results
  * stay the same, only the search gets slower. These asserts make that a
  * compile error.

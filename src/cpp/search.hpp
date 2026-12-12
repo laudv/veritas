@@ -1,5 +1,5 @@
 /**
- * \file fp_search.hpp
+ * \file search.hpp
  *
  * Fixed precision search.
  * Avoid typical floating point issues by reasoning over integers instead of
@@ -10,15 +10,15 @@
  * Author: Laurens Devos
  */
 
-#ifndef VERITAS_FP_SEARCH_HPP
-#define VERITAS_FP_SEARCH_HPP
+#ifndef VERITAS_SEARCH_HPP
+#define VERITAS_SEARCH_HPP
 
 #include "basics.hpp"
 #include "block_store.hpp"
 #include "box.hpp"
 #include "fp.hpp"
 #include "addtree.hpp"
-#include "feature_ensembles.hpp"
+#include "derived_features.hpp"
 
 #include <chrono>
 #include <memory>
@@ -154,7 +154,7 @@ struct Config {
 
     /**
      * Get a Search that optimizes `at(x, E_1(x), ...)`, where feature
-     * `fes[i].feat_id` is `fes[i].at.eval(x)`, see feature_ensembles.hpp.
+     * `fes[i].feat_id` is `fes[i].at.eval(x)`, see derived_features.hpp.
      * The prune box may constrain the engineered features.
      */
     std::shared_ptr<Search> get_search(
@@ -169,7 +169,7 @@ struct Statistics {
     /** Children ignored before they were scored, because a heuristic's
      * bound on their open score was already worse than
      * Config::ignore_state_when_worse_than (early cutoff, see child_bound in
-     * heuristics.hpp). Included in `num_states_ignored`. */
+     * heuristic.hpp). Included in `num_states_ignored`. */
     size_t num_states_cut_off = 0;
 
     size_t num_update_scores_fails = 0;
@@ -301,4 +301,4 @@ public:
 
 } // namespace veritas
 
-#endif // VERITAS_FP_SEARCH_HPP
+#endif // VERITAS_SEARCH_HPP

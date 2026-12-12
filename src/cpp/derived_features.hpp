@@ -1,5 +1,5 @@
 /**
- * \file feature_ensembles.hpp
+ * \file derived_features.hpp
  *
  * Feature-engineering (FE) ensembles: secondary ensembles whose outputs are
  * features of the main ensemble. FE ensemble E_i defines the engineered
@@ -32,8 +32,8 @@
  * Author: Laurens Devos
  */
 
-#ifndef VERITAS_FEATURE_ENSEMBLES_HPP
-#define VERITAS_FEATURE_ENSEMBLES_HPP
+#ifndef VERITAS_DERIVED_FEATURES_HPP
+#define VERITAS_DERIVED_FEATURES_HPP
 
 #include "addtree.hpp"
 #include "basics.hpp"
@@ -337,4 +337,4 @@ private:
 
 } // namespace veritas
 
-#endif // VERITAS_FEATURE_ENSEMBLES_HPP
+#endif // VERITAS_DERIVED_FEATURES_HPP

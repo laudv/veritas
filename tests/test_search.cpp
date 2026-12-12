@@ -1,7 +1,7 @@
 #include "addtree.hpp"
 #include "basics.hpp"
 #include "box.hpp"
-#include "fp_search.hpp"
+#include "search.hpp"
 #include "interval.hpp"
 #include "json_io.hpp"
 #include <fstream>

@@ -15,7 +15,7 @@ set(SOURCES
     "${SOURCE_DIR}/addtree.cpp"
     "${SOURCE_DIR}/json_io.cpp"
     "${SOURCE_DIR}/json_io_nlohmann.cpp"
-    "${SOURCE_DIR}/fp_search.cpp"
+    "${SOURCE_DIR}/search.cpp"
     )
 
 set(CMAKE_CXX_STANDARD 20)
