@@ -22,7 +22,7 @@
  * - Optionally `H::Payload`, per-state data that the engine stores next to
  *   the box: then `State::payload` is a `BlockStore<Payload>::Ref` and
  *   `payload()` returns the data of the state last scored (see
- *   PointerOutputHeuristic).
+ *   IncrementalOutputHeuristic).
  * - `static std::shared_ptr<H> create(const Config&, const AddTree&)`.
  * - `void prepare(const AddTreeFp& at)`: called once, before `score_root`,
  *   with the ensemble in Fp ranks. A heuristic that precomputes tables
@@ -46,7 +46,7 @@
  *   bound on the open score of the child of `leaf`, a leaf of the parent's
  *   main expansion tree, before the child is scored: its open score is at
  *   best this. The engine skips a child whose bound would be ignored (early
- *   cutoff, see `sink.ignore`).
+ *   cutoff, see `sink.cut_off_if_worse`).
  * - `std::span<const IntervalPairFp> leaf_box(ExpansionLeaf leaf) const`: the
  *   intervals that refine the child of `leaf`, a leaf of a main tree, if
  *   the heuristic has them precomputed. Otherwise the engine uses the
@@ -95,7 +95,7 @@
  * leaf of the expansion tree (the heuristic's, or an FE tree, see "Expansion
  * tree") that overlaps it, in LeafIter order. A heuristic with
  * `expand_partial` takes over instead for main trees when partial expansion
- * is on. The children are passed to SearchImpl::ChildSink (search.cpp),
+ * is on. The children are passed to SearchImpl::ExpansionSink (search.cpp),
  * which `expand_partial` also uses:
  *
  * - `sink.child(parent, leaf, ivals)` generates the child of `leaf`, whose
@@ -107,11 +107,12 @@
  *   the heuristic's payload() if it has one; this may throw BlockStoreOOM.
  *   A child whose box the FE bounds empty is not scored; it is counted in
  *   `stats.num_fe_infeasible`.
- * - `bool sink.ignore(bound)`: true if a child whose open score is at best
- *   `bound` would be ignored (Config::ignore_state_when_worse_than). It is
- *   then counted as ignored, and need not be generated.
+ * - `bool sink.cut_off_if_worse(bound)`: true if a child whose open score
+ *   is at best `bound` would be ignored
+ *   (Config::ignore_state_when_worse_than). It is then counted as ignored
+ *   and cut off, and need not be generated.
  * - `sink.requeue(std::move(state))` puts a partially expanded state back on
- *   open, see PointerOutputHeuristic::expand_partial. Its box and payload
+ *   open, see IncrementalOutputHeuristic::expand_partial. Its box and payload
  *   are its parent's, already stored.
  * - `sink.payload_data(state)`: write access to the stored payload of
  *   `state`, which must be its single owner (a popped state). This is the
@@ -214,7 +215,7 @@ struct OutputStateOpenIsWorse {
     /**
      * Generic over any state type with an open_score() -- not just
      * OutputState -- so this comparator can be reused as-is by other
-     * heuristics' State types (e.g. PointerOutputState).
+     * heuristics' State types (e.g. IncrementalOutputState).
      */
     template <typename State>
     bool operator()(const State& a, const State& b) const {

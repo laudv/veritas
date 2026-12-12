@@ -367,7 +367,7 @@ static void run_to_completion(Search& s) {
 }
 
 /**
- * PointerOutputHeuristic should find the exact same solutions as the
+ * IncrementalOutputHeuristic should find the exact same solutions as the
  * from-scratch BasicOutputHeuristic. Both are run with stop_when_optimal =
  * false until the open list is empty, so every reachable leaf combination is
  * enumerated and the sorted solution list does not depend on hscore. This
@@ -556,9 +556,9 @@ static bool close(FloatT a, FloatT b, FloatT tol) {
 }
 
 /**
- * PointerOutputHeuristic computes the same bounds as BasicOutputHeuristic, so
- * the searches must visit the same states: step them side by side and
- * compare after every step. The pointer heuristic sums its scores in a
+ * IncrementalOutputHeuristic computes the same bounds as
+ * BasicOutputHeuristic, so the searches must visit the same states: step
+ * them side by side and compare after every step. The pointer heuristic sums its scores in a
  * different order (gscore in resolution order, hscore incrementally), hence
  * the tolerance `tol`.
  *

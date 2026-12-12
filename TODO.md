@@ -90,7 +90,7 @@
   reachable leaves (exact, but T*ceil(L/64) words per state, too much memory
   for deep trees), and storing only the pointers that changed relative to
   the parent state (more bookkeeping, worse worst case).
-- [ ] Open for `PointerOutputHeuristic`: a `MultiOutputHeuristic`
+- [ ] Open for `IncrementalOutputHeuristic`: a `MultiOutputHeuristic`
   variant (the multi-output bound is a per-class
   vector, needs a per-class leaf order).
 - [x] (Superseded in v1 step 4: the engine runs the expansion,

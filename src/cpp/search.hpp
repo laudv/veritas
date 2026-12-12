@@ -95,7 +95,7 @@ struct Config {
      * [MAX/MIN_POINTER_OUTPUT only] Partial expansion: expand a state into
      * the children of only the best leaves of its expansion tree, and put the
      * state back on open for the remaining leaves (see
-     * PointerOutputHeuristic::expand_partial). Children that are never
+     * IncrementalOutputHeuristic::expand_partial). Children that are never
      * popped are never generated, at the cost of expanding a state more
      * than once. Off by default; the other heuristics throw when it is set.
      */
@@ -255,7 +255,7 @@ protected:
     FlatBoxFp prune_box_;
 
     /** The feature-engineering ensembles, empty if there are none. */
-    FeatureEnsembles fes_;
+    FeatureEnsembles derived_;
     /** The FE bounds empty the prune box: the search has no root. */
     bool prune_box_infeasible_;
 

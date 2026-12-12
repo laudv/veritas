@@ -18,10 +18,10 @@
  *     otherwise expand_:
  *       for each leaf of the expansion tree that overlaps the box (LeafIter),
  *       or the heuristic's expand_partial:
- *         [child_bound]        early cutoff (sink.ignore)
- *         ChildSink::child:
+ *         [child_bound]        early cutoff (sink.cut_off_if_worse)
+ *         ExpansionSink::child:
  *           box_.apply         the leaf's box or root path
- *           fes_.propagate     FE bounds; empty → num_fe_infeasible
+ *           derived_.propagate FE bounds; empty → num_fe_infeasible
  *           score_child        the heuristic: scores
  *           keep_state_        valid, scored, not ignored
  *           store_child_       box (from box_.changes()), payload → open
@@ -128,7 +128,7 @@ struct SolutionImpl {
 
 /**
  * `H::Payload` if heuristic H stores data per state (see
- * PointerOutputHeuristic::payload), void otherwise.
+ * IncrementalOutputHeuristic::payload), void otherwise.
  */
 template <typename H, typename = void>
 struct heuristic_payload { using type = void; };
@@ -146,11 +146,11 @@ private:
     using FocalIsWorseT = typename Heuristic::FocalIsWorseT;
     using Payload = typename heuristic_payload<Heuristic>::type;
     static constexpr bool HAS_PAYLOAD = !std::is_void_v<Payload>;
-    struct ChildSink;
+    struct ExpansionSink;
 
 public:
     // The optional heuristic members that expand_ uses, see heuristic.hpp
-    // (checked for the pointer heuristics below visit_heuristic)
+    // (checked for the incremental heuristics below visit_heuristic)
     static constexpr bool HAS_CHILD_BOUND = requires(
             const Heuristic& h, const State& s, ExpansionLeaf l) {
         h.child_bound(s, l);
@@ -161,7 +161,7 @@ public:
     };
     static constexpr bool HAS_EXPAND_PARTIAL = requires(
             Heuristic& h, const State& s, int tree, const BoxWorkspace& b,
-            ChildSink& sink) {
+            ExpansionSink& sink) {
         h.expand_partial(s, tree, b, sink);
     };
 
@@ -343,7 +343,7 @@ private:
         heuristic->prepare(atfp_);
         num_box_features_ = std::max(
                 static_cast<size_t>(atfp_.get_maximum_feat_id()) + 1,
-                fes_.num_features());
+                derived_.num_features());
         if (prune_box_infeasible_) {
             ++stats.num_fe_infeasible;
             return;
@@ -442,9 +442,9 @@ private:
      */
     int expansion_tree_(const State& state) {
         int tree = heuristic->expansion_tree(state);
-        if (tree != -1 || fes_.empty())
+        if (tree != -1 || derived_.empty())
             return tree;
-        int g = fes_.expansion_tree(box_.parent());
+        int g = derived_.expansion_tree(box_.parent());
         return g < 0 ? -1 : static_cast<int>(atfp_.size()) + g;
     }
 
@@ -473,7 +473,7 @@ private:
      * test_search.cpp).
      */
     void expand_(const State& parent, int tree) {
-        ChildSink sink{*this};
+        ExpansionSink sink{*this};
 
         size_t s = static_cast<size_t>(tree);
         bool is_main = s < atfp_.size();
@@ -484,13 +484,14 @@ private:
             }
         }
 
-        const TreeFp& t = is_main ? atfp_[s] : fes_.tree(s - atfp_.size());
+        const TreeFp& t = is_main ? atfp_[s] : derived_.tree(s - atfp_.size());
         int leaf_tree = is_main ? tree : -1; // see ExpansionLeaf
         expand_iter_.setup_tree(t);
         for (NodeId n = expand_iter_.next(); n != -1; n = expand_iter_.next()) {
             ExpansionLeaf leaf{leaf_tree, n};
             if constexpr (HAS_CHILD_BOUND) {
-                if (is_main && sink.ignore(heuristic->child_bound(parent, leaf)))
+                if (is_main && sink.cut_off_if_worse(
+                        heuristic->child_bound(parent, leaf)))
                     continue;
             }
             if constexpr (HAS_LEAF_BOX) {
@@ -509,7 +510,7 @@ private:
      * Generates the children of a state, for expand_ and a heuristic's
      * expand_partial (see heuristic.hpp).
      */
-    struct ChildSink {
+    struct ExpansionSink {
         SearchImpl& search;
 
         /**
@@ -523,7 +524,7 @@ private:
                    std::span<const IntervalPairFp> ivals) {
             BoxWorkspace& box = search.box_;
             box.apply(ivals);
-            if (!search.fes_.propagate(box)) {
+            if (!search.derived_.propagate(box)) {
                 ++search.stats.num_fe_infeasible;
             } else {
                 State child;
@@ -556,9 +557,9 @@ private:
         /**
          * True if a child whose open score is at best `bound` would be
          * ignored (see Config::ignore_state_when_worse_than); it is then
-         * counted as ignored, and need not be constructed.
+         * counted as ignored and cut off, and need not be constructed.
          */
-        bool ignore(FloatT bound) {
+        bool cut_off_if_worse(FloatT bound) {
             if (!search.heuristic->open_isworse(
                     bound, search.config.ignore_state_when_worse_than))
                 return false;
@@ -821,13 +822,14 @@ size_t max_num_leaves(const AddTree& at) {
 
 /**
  * Some heuristics have variants that depend on the AddTree: the
- * PointerOutputHeuristic uses 8-bit pointers when all trees are small enough.
+ * IncrementalOutputHeuristic uses 8-bit leaf ranks (LeafRank) when all trees
+ * are small enough.
  * Without an AddTree (`at == nullptr`), the widest variant is used.
  */
 template <typename F>
 static auto visit_heuristic(HeuristicType h, F&& f, const AddTree *at = nullptr) {
     bool small_trees = at != nullptr && max_num_leaves(*at)
-        <= MaxPointerOutputHeuristic<uint8_t>::max_num_leaves;
+        <= MaxIncrementalOutputHeuristic<uint8_t>::max_num_leaves;
     switch (h) {
     case HeuristicType::MAX_OUTPUT:
         return f(HeuristicTag<MaxBasicOutputHeuristic>{});
@@ -835,12 +837,12 @@ static auto visit_heuristic(HeuristicType h, F&& f, const AddTree *at = nullptr)
         return f(HeuristicTag<MinBasicOutputHeuristic>{});
     case HeuristicType::MAX_POINTER_OUTPUT:
         if (small_trees)
-            return f(HeuristicTag<MaxPointerOutputHeuristic<uint8_t>>{});
-        return f(HeuristicTag<MaxPointerOutputHeuristic<uint16_t>>{});
+            return f(HeuristicTag<MaxIncrementalOutputHeuristic<uint8_t>>{});
+        return f(HeuristicTag<MaxIncrementalOutputHeuristic<uint16_t>>{});
     case HeuristicType::MIN_POINTER_OUTPUT:
         if (small_trees)
-            return f(HeuristicTag<MinPointerOutputHeuristic<uint8_t>>{});
-        return f(HeuristicTag<MinPointerOutputHeuristic<uint16_t>>{});
+            return f(HeuristicTag<MinIncrementalOutputHeuristic<uint8_t>>{});
+        return f(HeuristicTag<MinIncrementalOutputHeuristic<uint16_t>>{});
     case HeuristicType::MULTI_MAX_MAX_OUTPUT_DIFF:
         return f(HeuristicTag<MaxMaxMultiOutputHeuristic>{});
     }
@@ -848,7 +850,7 @@ static auto visit_heuristic(HeuristicType h, F&& f, const AddTree *at = nullptr)
 }
 
 /*
- * The pointer heuristics provide every optional heuristic member (see
+ * The incremental heuristics provide every optional heuristic member (see
  * heuristic.hpp). A member whose name or signature no longer matches the
  * engine's requires check silently drops out of the expansion: the results
  * stay the same, only the search gets slower. These asserts make that a
@@ -857,10 +859,10 @@ static auto visit_heuristic(HeuristicType h, F&& f, const AddTree *at = nullptr)
 template <typename H>
 constexpr bool uses_all_optional_members = SearchImpl<H>::HAS_CHILD_BOUND
     && SearchImpl<H>::HAS_LEAF_BOX && SearchImpl<H>::HAS_EXPAND_PARTIAL;
-static_assert(uses_all_optional_members<MaxPointerOutputHeuristic<uint8_t>>);
-static_assert(uses_all_optional_members<MaxPointerOutputHeuristic<uint16_t>>);
-static_assert(uses_all_optional_members<MinPointerOutputHeuristic<uint8_t>>);
-static_assert(uses_all_optional_members<MinPointerOutputHeuristic<uint16_t>>);
+static_assert(uses_all_optional_members<MaxIncrementalOutputHeuristic<uint8_t>>);
+static_assert(uses_all_optional_members<MaxIncrementalOutputHeuristic<uint16_t>>);
+static_assert(uses_all_optional_members<MinIncrementalOutputHeuristic<uint8_t>>);
+static_assert(uses_all_optional_members<MinIncrementalOutputHeuristic<uint16_t>>);
 
 } // anonymous namespace
 
@@ -903,7 +905,7 @@ Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box
     , start_time_{time_clock::now()}
     , store_{config.memory_min_block_size}
     , prune_box_{}
-    , fes_{}
+    , derived_{}
     , prune_box_infeasible_{false}
 {
     if (config.max_memory < store_.get_mem_size())
@@ -934,11 +936,11 @@ Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box
 
     // The root's box is empty and the prune box applies to every state, so
     // the FE bounds of the root are propagated into the prune box.
-    fes_ = FeatureEnsembles(fes, fpmap_);
-    if (!fes_.empty()) {
-        if (prune_box_.size() < fes_.num_features())
-            prune_box_.resize(fes_.num_features(), IntervalFp());
-        prune_box_infeasible_ = !fes_.propagate_all(prune_box_);
+    derived_ = FeatureEnsembles(fes, fpmap_);
+    if (!derived_.empty()) {
+        if (prune_box_.size() < derived_.num_features())
+            prune_box_.resize(derived_.num_features(), IntervalFp());
+        prune_box_infeasible_ = !derived_.propagate_all(prune_box_);
     }
 }
 

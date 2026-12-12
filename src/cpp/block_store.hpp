@@ -126,7 +126,7 @@ public:
     /**
      * Write access to the non-empty array `r` stored earlier. The arrays are
      * immutable by convention: only write to an array that has a single
-     * owner (see SearchImpl::ChildSink::payload_data). The blocks are not
+     * owner (see SearchImpl::ExpansionSink::payload_data). The blocks are not
      * const, so writing through the const_iterator's element is defined.
      */
     T *mutable_data(const Ref& r) {

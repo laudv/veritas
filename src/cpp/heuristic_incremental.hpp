@@ -1,7 +1,7 @@
 /**
  * \file heuristic_incremental.hpp
  *
- * PointerOutputHeuristic, which scores a child incrementally from its
+ * IncrementalOutputHeuristic, which scores a child incrementally from its
  * parent. See heuristic.hpp for the heuristic interface.
  *
  * Copyright 2023 DTAI Research Group - KU Leuven.
@@ -31,22 +31,25 @@
 
 namespace veritas {
 
-/** OutputState plus a per-tree pointer into the tree's best-first sorted
- * leaves (see PointerOutputHeuristic). The pointers are stored by
- * SearchImpl (search.cpp), see PointerOutputHeuristic::payload. */
-template <typename PtrT>
-struct PointerOutputState : OutputState {
-    typename BlockStore<PtrT>::Ref payload{}; // the pointers, one per tree
+/** OutputState plus, per tree, the rank of its best reachable leaf in the
+ * tree's best-first sorted leaves (see IncrementalOutputHeuristic). The best
+ * leaves are stored by SearchImpl (search.cpp), see
+ * IncrementalOutputHeuristic::payload. */
+template <typename LeafRank>
+struct IncrementalOutputState : OutputState {
+    // the best leaves, one per tree
+    typename BlockStore<LeafRank>::Ref payload{};
     /** -1, or for a residual of partial expansion, the main tree it is
-     * expanded on again (see PointerOutputHeuristic::expand_partial). */
+     * expanded on again (see IncrementalOutputHeuristic::expand_partial). */
     int residual_tree = -1;
 };
 
 /**
  * Computes the same bounds as BasicOutputHeuristic, but stores per tree only
- * a pointer k into the tree's leaves sorted best-first (according to
- * OpenIsWorse): all leaves before k are unreachable, leaf k is reachable, so
- * leaf k's value is the tree's bound. The reachable set itself is not stored.
+ * its best leaf: the rank k of its best reachable leaf among the tree's
+ * leaves sorted best-first (according to OpenIsWorse). All leaves before k
+ * are unreachable, leaf k is reachable, so leaf k's value is the tree's
+ * bound. The reachable set itself is not stored.
  *
  * - Boxes only shrink along a search path, so k only moves forward. A child
  *   starts from its parent's k and skips leaves whose box no longer overlaps
@@ -61,7 +64,7 @@ struct PointerOutputState : OutputState {
  *   branches of the nodes with r in [d, c).
  * - A tree is resolved iff the state's box is contained in leaf k's box:
  *   leaf boxes partition the input space. Its leaf value is then added to
- *   gscore, and its pointer is set to RESOLVED.
+ *   gscore, and its best leaf is set to RESOLVED.
  *
  * gscore is summed in the order in which trees are resolved, not in tree
  * order as in BasicOutputHeuristic, and a child's hscore is its parent's
@@ -69,32 +72,32 @@ struct PointerOutputState : OutputState {
  * from Basic's in the last bits. States whose bounds tie exactly in Basic
  * may then be popped in another order.
  *
- * The pointers are the heuristic's per-state payload: score_root and
+ * The best leaves are the heuristic's per-state payload: score_root and
  * score_child fill `payload()`, and SearchImpl stores it next to the
  * state's box, under the same `Config::max_memory` budget.
  *
  * FE ensembles (see the file doc): the engine propagates the child's box
  * before score_child, so the propagated engineered-feature intervals are in
  * `box.changes()`, and the main trees whose thresholds on an engineered
- * feature they crossed are advanced like for any other refinement.
+ * feature they crossed are updated like for any other refinement.
  * Realizability is the engine's: expansion_tree returns -1 when all main
  * trees are resolved.
  *
- * PtrT is uint8_t or uint16_t; Config::get_search picks the smallest that
- * fits the largest tree (see `max_num_leaves`).
+ * LeafRank is uint8_t or uint16_t; Config::get_search picks the smallest
+ * that fits the largest tree (see `max_num_leaves`).
  */
-template <typename OpenIsWorse, typename FocalIsWorse, typename PtrT>
-struct PointerOutputHeuristic {
-    using State = PointerOutputState<PtrT>;
+template <typename OpenIsWorse, typename FocalIsWorse, typename LeafRank>
+struct IncrementalOutputHeuristic {
+    using State = IncrementalOutputState<LeafRank>;
     using OpenIsWorseT = OpenIsWorse;
     using FocalIsWorseT = FocalIsWorse;
-    using SelfT = PointerOutputHeuristic<OpenIsWorse, FocalIsWorse, PtrT>;
-    using Payload = PtrT;
+    using SelfT = IncrementalOutputHeuristic<OpenIsWorse, FocalIsWorse, LeafRank>;
+    using Payload = LeafRank;
 
-    static_assert(std::is_unsigned_v<PtrT>);
-    static constexpr PtrT RESOLVED = std::numeric_limits<PtrT>::max();
+    static_assert(std::is_unsigned_v<LeafRank>);
+    static constexpr LeafRank RESOLVED = std::numeric_limits<LeafRank>::max();
 
-    /** Leaf indices 0..RESOLVED-1 are valid pointers. */
+    /** Ranks 0..RESOLVED-1 are valid best leaves. */
     static constexpr size_t max_num_leaves = RESOLVED;
 
     OutputStateOpenIsWorse<OpenIsWorseT> open_isworse;
@@ -130,18 +133,18 @@ struct PointerOutputHeuristic {
      * Buffers reused across states, to avoid a heap allocation per state.
      * What they contain between calls:
      *
-     * - `ptrs` holds the pointers of the state last scored (score_root or
-     *   score_child); `payload()` returns them.
-     * - `touched` is all zeros and `touched_trees` is empty between
-     *   score_child calls: they mark the trees to advance for one child.
+     * - `best_leaves` holds the best leaves of the state last scored
+     *   (score_root or score_child); `payload()` returns them.
+     * - `affected` is all zeros and `affected_trees` is empty between
+     *   score_child calls: they mark the trees to update for one child.
      */
     struct Scratch {
-        std::vector<PtrT> ptrs; // one per tree
-        std::vector<uint8_t> touched; // one per tree
-        std::vector<uint32_t> touched_trees;
+        std::vector<LeafRank> best_leaves; // one per tree
+        std::vector<uint8_t> affected; // one per tree
+        std::vector<uint32_t> affected_trees;
     } scratch_;
 
-    PointerOutputHeuristic()
+    IncrementalOutputHeuristic()
         : open_isworse{}
         , focal_isworse{}
     {}
@@ -152,10 +155,10 @@ struct PointerOutputHeuristic {
     }
 
     /**
-     * The pointers of the state last scored (score_root or score_child).
+     * The best leaves of the state last scored (score_root or score_child).
      * SearchImpl stores them in `state.payload` when it keeps the state.
      */
-    std::span<const PtrT> payload() const { return scratch_.ptrs; }
+    std::span<const LeafRank> payload() const { return scratch_.best_leaves; }
 
     size_t num_features() const { return feat_begin_.size() - 1; }
 
@@ -189,7 +192,7 @@ struct PointerOutputHeuristic {
                 }
             }
             if (leaves.size() > max_num_leaves)
-                throw std::runtime_error("PointerOutputHeuristic: too many leaves");
+                throw std::runtime_error("IncrementalOutputHeuristic: too many leaves");
 
             order.resize(leaves.size());
             for (size_t i = 0; i < order.size(); ++i)
@@ -260,8 +263,8 @@ struct PointerOutputHeuristic {
             }
         }
 
-        scratch_.ptrs.resize(trees_.size());
-        scratch_.touched.assign(trees_.size(), 0);
+        scratch_.best_leaves.resize(trees_.size());
+        scratch_.affected.assign(trees_.size(), 0);
     }
 
     /** Index of first entry of feature f with rank >= r. */
@@ -272,41 +275,43 @@ struct PointerOutputHeuristic {
         return rank_offsets_[b + std::min(r, n - 1)];
     }
 
-    void touch(size_t begin, size_t end) {
+    /** Mark the trees of the internal nodes entries_[begin, end). */
+    void mark_affected(size_t begin, size_t end) {
         for (size_t k = begin; k < end; ++k) {
             uint32_t tree = entries_[k].tree;
-            if (!scratch_.touched[tree]) {
-                scratch_.touched[tree] = 1;
-                scratch_.touched_trees.push_back(tree);
+            if (!scratch_.affected[tree]) {
+                scratch_.affected[tree] = 1;
+                scratch_.affected_trees.push_back(tree);
             }
         }
     }
 
     /** Mark the trees with a split threshold crossed by the box shrinking
      * from `from` to `to` on feature f. */
-    void touch_refinement(FeatId f, IntervalFp from, IntervalFp to) {
+    void mark_affected_trees(FeatId f, IntervalFp from, IntervalFp to) {
         if (f >= static_cast<FeatId>(num_features()))
             return; // no tree splits on f
         size_t from_lo = from.lo, to_lo = to.lo, from_hi = from.hi, to_hi = to.hi;
         if (to_lo > from_lo) // left unreachable for r in (from_lo, to_lo]
-            touch(rank_offset(f, from_lo + 1), rank_offset(f, to_lo + 1));
+            mark_affected(rank_offset(f, from_lo + 1),
+                          rank_offset(f, to_lo + 1));
         if (to_hi < from_hi) // right unreachable for r in [to_hi, from_hi)
-            touch(rank_offset(f, to_hi), rank_offset(f, from_hi));
+            mark_affected(rank_offset(f, to_hi), rank_offset(f, from_hi));
     }
 
     // `flatbox` has an interval for every feature (see the file doc), so
     // the leaf tests below index it without a bounds check: they run in the
-    // innermost loop of advance.
+    // innermost loop of skip_unreachable_leaves.
 
     bool leaf_overlaps(size_t leaf, const FlatBoxFp& flatbox) const {
-        for (const IntervalPairFp& p : leaf_box_at(leaf))
+        for (const IntervalPairFp& p : sorted_leaf_box(leaf))
             if (!flatbox[p.feat_id].overlaps(p.interval))
                 return false;
         return true;
     }
 
     bool leaf_contains(size_t leaf, const FlatBoxFp& flatbox) const {
-        for (const IntervalPairFp& p : leaf_box_at(leaf)) {
+        for (const IntervalPairFp& p : sorted_leaf_box(leaf)) {
             const IntervalFp& d = flatbox[p.feat_id];
             if (d.lo < p.interval.lo || d.hi > p.interval.hi)
                 return false;
@@ -315,14 +320,15 @@ struct PointerOutputHeuristic {
     }
 
     /**
-     * Move unresolved tree i's pointer in scratch_.ptrs to its best leaf
-     * overlapping `flatbox`. If that leaf contains `flatbox`, the tree is
-     * resolved: add the leaf's value to state.gscore. False if no leaf
-     * overlaps.
+     * Move unresolved tree i's best leaf in scratch_.best_leaves past the
+     * leaves that do not overlap `flatbox`. If the new best leaf contains
+     * `flatbox`, the tree is resolved: add the leaf's value to
+     * state.gscore. False if no leaf overlaps.
      */
-    bool advance(size_t i, const FlatBoxFp& flatbox, State& state) {
+    bool skip_unreachable_leaves(size_t i, const FlatBoxFp& flatbox,
+                                 State& state) {
         const TreeInfo& info = trees_[i];
-        size_t k = scratch_.ptrs[i];
+        size_t k = scratch_.best_leaves[i];
         for (; k < info.num_leaves; ++k)
             if (leaf_overlaps(info.leaf_offset + k, flatbox))
                 break;
@@ -331,9 +337,9 @@ struct PointerOutputHeuristic {
         if (leaf_contains(info.leaf_offset + k, flatbox)) {
             state.gscore += values_[info.leaf_offset + k];
             state.fscore += 1; // deeper solution first
-            scratch_.ptrs[i] = RESOLVED;
+            scratch_.best_leaves[i] = RESOLVED;
         } else {
-            scratch_.ptrs[i] = static_cast<PtrT>(k);
+            scratch_.best_leaves[i] = static_cast<LeafRank>(k);
         }
         return true;
     }
@@ -342,7 +348,7 @@ struct PointerOutputHeuristic {
      * The unresolved main tree with the best bound in `state` (the first in
      * tree order on ties), or -1 if all are resolved; a residual's
      * `residual_tree`. Called when the state is popped: O(T), from its
-     * stored pointers.
+     * stored best leaves.
      */
     int expansion_tree(const State& state) const {
         if (state.residual_tree != -1)
@@ -351,7 +357,7 @@ struct PointerOutputHeuristic {
         FloatT best_of_best = OrdLim::worst(open_isworse);
         int best_tree = -1;
         for (size_t i = 0; i < trees_.size(); ++i) {
-            PtrT p = state.payload.begin[i];
+            LeafRank p = state.payload.begin[i];
             if (p == RESOLVED)
                 continue;
             FloatT best = values_[trees_[i].leaf_offset + p];
@@ -365,20 +371,21 @@ struct PointerOutputHeuristic {
 
     void prepare(const AddTreeFp& at) { build_tables(at); }
 
-    /** From-scratch computation of the root's pointers and scores: hscore
+    /** From-scratch computation of the root's best leaves and scores: hscore
      * is the sum of the unresolved trees' bounds, in tree order. Children
      * are scored incrementally, see score_child. */
     bool score_root(const AddTreeFp& at, const FlatBoxFp& flatbox,
                     State& state) {
-        std::fill(scratch_.ptrs.begin(), scratch_.ptrs.end(), PtrT{0});
+        std::fill(scratch_.best_leaves.begin(), scratch_.best_leaves.end(),
+                  LeafRank{0});
         state.gscore = at.base_score(0);
         state.fscore = 0;
         for (size_t i = 0; i < trees_.size(); ++i)
-            if (!advance(i, flatbox, state))
+            if (!skip_unreachable_leaves(i, flatbox, state))
                 return false;
         state.hscore = 0.0;
         for (size_t i = 0; i < trees_.size(); ++i) {
-            PtrT p = scratch_.ptrs[i];
+            LeafRank p = scratch_.best_leaves[i];
             if (p != RESOLVED)
                 state.hscore += values_[trees_[i].leaf_offset + p];
         }
@@ -392,7 +399,7 @@ struct PointerOutputHeuristic {
     }
 
     /** The box of the leaf with index `leaf` into values_, see leaf_boxes_. */
-    std::span<const IntervalPairFp> leaf_box_at(size_t leaf) const {
+    std::span<const IntervalPairFp> sorted_leaf_box(size_t leaf) const {
         return {leaf_boxes_.data() + leaf_box_begin_[leaf],
                 leaf_boxes_.data() + leaf_box_begin_[leaf+1]};
     }
@@ -400,7 +407,7 @@ struct PointerOutputHeuristic {
     /** The precomputed box of `leaf` (one interval per feature), used by the
      * engine instead of the leaf's root path. */
     std::span<const IntervalPairFp> leaf_box(ExpansionLeaf leaf) const {
-        return leaf_box_at(leaf_index(leaf));
+        return sorted_leaf_box(leaf_index(leaf));
     }
 
     /**
@@ -417,17 +424,17 @@ struct PointerOutputHeuristic {
 
     /**
      * Partial expansion (Config::partial_expansion). Let T be the expanded
-     * tree and k its pointer in `parent`. Only the children of the best
+     * tree and k its best leaf in `parent`. Only the children of the best
      * overlapping leaves of T, those with value v_k, are generated, in
      * sorted order. They are found by scanning T's sorted leaves from k up
      * to the next overlapping leaf k' with a worse value. The parent is then
-     * put back on open as a residual state: the same box, with T's pointer
-     * at k'. Every pointer excludes the leaves before it, so the residual is
-     * the parent minus the children generated so far, and its open score is
-     * parent_open - v_k + v_k'.
+     * put back on open as a residual state: the same box, with T's best
+     * leaf at k'. Every best leaf excludes the leaves before it, so the
+     * residual is the parent minus the children generated so far, and its
+     * open score is parent_open - v_k + v_k'.
      *
      * The residual reuses the parent: the same stored box and payload, with
-     * T's pointer overwritten in place. After its expansion, the popped
+     * T's best leaf overwritten in place. After its expansion, the popped
      * parent is the payload's single owner (its children store their own),
      * so a residual uses no store memory. Its hscore is updated in O(1).
      *
@@ -435,8 +442,8 @@ struct PointerOutputHeuristic {
      * bound is now worse: its box still includes T's excluded leaves, so
      * the other trees keep the parent's (looser) bounds, and expanding it
      * on another tree would split a box with excluded regions into
-     * fragments, many of them empty.
-     * Expanding T again generates T's next children with their own boxes.
+     * fragments, many of them empty. Expanding T again generates T's next
+     * children with their own boxes.
      *
      * A residual's scan starts where its parent's stopped, so over all
      * re-expansions of a state, each leaf of T is scanned once. When the
@@ -457,37 +464,37 @@ struct PointerOutputHeuristic {
             if (!leaf_overlaps(leaf, box.parent()))
                 continue;
             if (values_[leaf] != vk)
-                break; // the residual's pointer k'
-            if (sink.ignore(other_bound + vk))
+                break; // the residual's best leaf k'
+            if (sink.cut_off_if_worse(other_bound + vk))
                 return;
             sink.child(parent,
                        ExpansionLeaf{expansion_tree, leaf_node_[leaf]},
-                       leaf_box_at(leaf));
+                       sorted_leaf_box(leaf));
         }
 
         if (k == info.num_leaves) // no leaf left: the parent is done
             return;
-        if (sink.ignore(other_bound + values_[info.leaf_offset + k]))
+        if (sink.cut_off_if_worse(other_bound + values_[info.leaf_offset + k]))
             return;
 
         State residual = parent;
         residual.hscore = parent.hscore - vk + values_[info.leaf_offset + k];
         residual.residual_tree = expansion_tree;
-        sink.payload_data(parent)[tree] = static_cast<PtrT>(k);
+        sink.payload_data(parent)[tree] = static_cast<LeafRank>(k);
         sink.requeue(std::move(residual));
     }
 
     /**
-     * Incremental scoring: the child starts from the parent's pointers and
+     * Incremental scoring: the child starts from the parent's best leaves and
      * scores, with the main expansion tree resolved to `leaf` (none for a
      * leaf of a derived-feature tree). Only the trees with a split threshold
-     * crossed by the child's refinements (`box.changes()`) are advanced, on
+     * crossed by the child's refinements (`box.changes()`) are updated, on
      * the child's flat box. False if such a tree has no overlapping leaf
      * left.
      *
      * hscore is updated by the change of each changed tree's bound
      * (`h = parent.h - old + new`, or `- old` for a resolved tree), so a
-     * child costs O(advanced trees), not O(T). It rounds differently from
+     * child costs O(affected trees), not O(T). It rounds differently from
      * the tree-order sum of score_root (and of BasicOutputHeuristic); when
      * all trees are resolved, hscore is set to exactly 0, so that a
      * solution's open score is its gscore.
@@ -497,9 +504,9 @@ struct PointerOutputHeuristic {
                      State& state) {
         resolve_expansion_leaf(parent, leaf, state);
         for (const Refinement& r : box.changes())
-            touch_refinement(r.feat_id, r.from, r.to);
-        bool ok = advance_touched(box.child(), state);
-        clear_touched();
+            mark_affected_trees(r.feat_id, r.from, r.to);
+        bool ok = update_affected_trees(box.child(), state);
+        clear_affected();
         if (!ok)
             return false;
         if (all_resolved(state))
@@ -507,12 +514,12 @@ struct PointerOutputHeuristic {
         return true;
     }
 
-    /** Start the child from its parent's pointers and scores, with the
+    /** Start the child from its parent's best leaves and scores, with the
      * main expansion tree resolved to `leaf` (none if `leaf.tree` == -1). */
     void resolve_expansion_leaf(const State& parent, ExpansionLeaf leaf,
                                 State& state) {
         std::copy(parent.payload.begin, parent.payload.end,
-                  scratch_.ptrs.begin());
+                  scratch_.best_leaves.begin());
         state.gscore = parent.gscore;
         state.hscore = parent.hscore;
         state.fscore = parent.fscore;
@@ -520,23 +527,23 @@ struct PointerOutputHeuristic {
             size_t tree = static_cast<size_t>(leaf.tree);
             state.gscore += values_[leaf_index(leaf)];
             state.hscore -= values_[trees_[tree].leaf_offset
-                                    + scratch_.ptrs[tree]];
+                                    + scratch_.best_leaves[tree]];
             state.fscore += 1; // deeper solution first
-            scratch_.ptrs[tree] = RESOLVED;
+            scratch_.best_leaves[tree] = RESOLVED;
         }
     }
 
-    /** Advance the marked trees on `flatbox`, updating hscore by the
-     * change of their bounds. False if a tree has no overlapping leaf
-     * left. */
-    bool advance_touched(const FlatBoxFp& flatbox, State& state) {
-        for (uint32_t t : scratch_.touched_trees) {
-            PtrT old = scratch_.ptrs[t];
+    /** Skip the unreachable leaves of the affected trees on `flatbox`,
+     * updating hscore by the change of their bounds. False if a tree has no
+     * overlapping leaf left. */
+    bool update_affected_trees(const FlatBoxFp& flatbox, State& state) {
+        for (uint32_t t : scratch_.affected_trees) {
+            LeafRank old = scratch_.best_leaves[t];
             if (old == RESOLVED)
                 continue;
-            if (!advance(t, flatbox, state))
+            if (!skip_unreachable_leaves(t, flatbox, state))
                 return false;
-            PtrT p = scratch_.ptrs[t];
+            LeafRank p = scratch_.best_leaves[t];
             size_t offset = trees_[t].leaf_offset;
             if (p == RESOLVED)
                 state.hscore -= values_[offset + old];
@@ -546,22 +553,22 @@ struct PointerOutputHeuristic {
         return true;
     }
 
-    /** fscore counts the resolved trees (see advance). */
+    /** fscore counts the resolved trees (see skip_unreachable_leaves). */
     bool all_resolved(const State& state) const {
         return state.fscore == static_cast<FloatT>(trees_.size());
     }
 
-    void clear_touched() {
-        for (uint32_t t : scratch_.touched_trees)
-            scratch_.touched[t] = 0;
-        scratch_.touched_trees.clear();
+    void clear_affected() {
+        for (uint32_t t : scratch_.affected_trees)
+            scratch_.affected[t] = 0;
+        scratch_.affected_trees.clear();
     }
 };
 
-template <typename PtrT>
-using MaxPointerOutputHeuristic = PointerOutputHeuristic<LessIsWorse, LessIsWorse, PtrT>;
-template <typename PtrT>
-using MinPointerOutputHeuristic = PointerOutputHeuristic<GreaterIsWorse, LessIsWorse, PtrT>;
+template <typename LeafRank>
+using MaxIncrementalOutputHeuristic = IncrementalOutputHeuristic<LessIsWorse, LessIsWorse, LeafRank>;
+template <typename LeafRank>
+using MinIncrementalOutputHeuristic = IncrementalOutputHeuristic<GreaterIsWorse, LessIsWorse, LeafRank>;
 
 } // namespace veritas
 

@@ -40,7 +40,7 @@ struct ScannedOutputState : OutputState {
  * Scores every state from scratch: per tree, the best leaf that overlaps
  * the state's flat box bounds the tree's output (a resolved tree, one
  * overlapping leaf, adds its value to gscore). O(T * reachable leaves) per
- * state; PointerOutputHeuristic computes the same bounds incrementally.
+ * state; IncrementalOutputHeuristic computes the same bounds incrementally.
  */
 template <typename OpenIsWorse, typename FocalIsWorse>
 struct BasicOutputHeuristic {
