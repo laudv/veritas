@@ -252,6 +252,18 @@ class TestSearch(unittest.TestCase):
         at = AddTree.read(os.path.join(BPATH, "models/rf-img-multiclass.json"))
         self._do_img_multiclass(at, HType.MULTI_MAX_MAX_OUTPUT_DIFF, "max", "max")
 
+    def test_multiclass_needs_two_leaf_values(self):
+        # With one leaf value there is no margin to maximize: the heuristic
+        # used to report a wrong OPTIMAL solution without splitting.
+        at = AddTree(1, AddTreeType.REGR)
+        t = at.add_tree()
+        t.split(t.root(), 0, 2)
+        t.set_leaf_value(t.left(t.root()), 0, -3.0)
+        t.set_leaf_value(t.right(t.root()), 0, 5.0)
+        config = Config(HeuristicType.MULTI_MAX_MAX_OUTPUT_DIFF)
+        with self.assertRaisesRegex(RuntimeError, "at least 2 leaf values"):
+            config.get_search(at)
+
     def test_img_multiclass_invalidate(self):
         img, X, y, yc, _ = get_img_data()
         at = AddTree.read(os.path.join(BPATH, "models/xgb-img-multiclass.json"))

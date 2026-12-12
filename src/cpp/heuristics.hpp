@@ -557,6 +557,10 @@ struct MultiOutputHeuristic {
     static std::shared_ptr<SelfT> create(const Config& conf, const AddTree& at) {
         if (conf.partial_expansion)
             throw std::runtime_error("partial_expansion needs a pointer heuristic");
+        // The margin needs class 0 and at least one other class.
+        if (at.num_leaf_values() < 2)
+            throw std::runtime_error(
+                "the multiclass heuristic needs at least 2 leaf values");
         return std::make_shared<SelfT>(conf, at.num_leaf_values(), at.size());
     }
 };
