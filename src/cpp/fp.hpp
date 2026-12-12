@@ -111,7 +111,6 @@ public:
                                    std::less_equal<FloatT>());
         // it might be == end()!
         FpT x = static_cast<FpT>(it - vs.begin());
-        //std::cout << "transform(" << id << ", " << val << ") = " << x << " \n";
         return x;
     }
 
@@ -133,11 +132,6 @@ public:
         auto it_hi = std::upper_bound(it_lo, vs.end(), ival.hi,
                                       std::less_equal<FloatT>());
 
-        //std::cout << "lo " << ival.lo << "->"
-        //          << ((it_lo == vs.end()) ? Limits<FloatT>::max : *it_lo)
-        //          << ",  hi " << ival.hi << "->"
-        //          << ((it_hi == vs.end()) ? Limits<FloatT>::max : *it_hi)
-        //          << std::endl;
 
         FpT lo = static_cast<FpT>(it_lo - vs.begin());
         FpT hi = static_cast<FpT>(it_hi - vs.begin()) + 1;
@@ -153,7 +147,6 @@ public:
             hi = Limits<FpT>::max;
 
         IntervalFp ivalfp{lo, hi};
-        //std::cout << "transform(" << id << ", " << ival << ") -> " << ivalfp << std::endl;
         return ivalfp;
     }
 

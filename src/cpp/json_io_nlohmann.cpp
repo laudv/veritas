@@ -77,7 +77,6 @@ struct SplitEncDec<LtSplitFp> {
     }
 
     LtSplitFp decode(json j) const {
-        std::cout << "decode " << j << std::endl;
         FeatId fid = j["feat_id"];
         FpT split_value = j["split_value"];
         return { fid, split_value };

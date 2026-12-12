@@ -304,10 +304,10 @@ private:
         load_box_(initial_state);
         bool success = heuristic->score_root(atfp_, box_.parent(),
                                              initial_state);
-        if (success)
+        if (success) {
             split_derived_if_unrealizable_(initial_state, box_.parent());
-        if (success)
             store_payload_(initial_state);
+        }
         push_to_open_if_valid_(std::move(initial_state), success);
     }
 
@@ -558,7 +558,7 @@ private:
         if (!update_score_success) {
             ++stats.num_update_scores_fails;
         } else if (!state.is_valid_state()) {
-            std::cout << "Warning: new state invalid\n";
+            // dropped: a tree has no leaf left that overlaps the box
         } else if (heuristic->open_isworse(
                    state.open_score(),
                    config.ignore_state_when_worse_than)) {
@@ -641,10 +641,6 @@ private:
 
         stats.num_focal_visits += num_visited;
 
-        //std::cout << "BEST CHOICE " << i_best << ", focal_score "
-        //    << open_[i_best].focal_score()
-        //    << ", f=" << open_[i_best].open_score()
-        //    << " (vs " << open_.front().open_score() << ")" << std::endl;
         return pop_index_heap_(open_, i_best, heuristic->open_isworse);
     }
 
@@ -680,10 +676,6 @@ private:
             size_t parent = (i-1)/2;
             if (!cmp(heap[parent], heap[i])) // parent lteq than i
                 break; // heap prop satisfied
-            //std::cout << "\033[91m" << "heapify up " << i << " <-> " << parent
-            //          << ", " << heap[i].open_score()
-            //          << ", " << heap[parent].open_score()
-            //          << "\033[0m" << std::endl;
             std::swap(heap[i], heap[parent]);
             i = parent;
         }
@@ -704,11 +696,6 @@ private:
             if (has_right && !cmp(heap[right], heap[left]))
                 larger = right;
 
-            //std::cout << "\033[92m" << "heapfy down " << i << " <-> " << larger;
-            //std::cout << " fscores " << heap[i].open_score()
-            //    << ", " << heap[larger].open_score()
-            //    << " (" << heap[larger==left ? right : left].open_score() << ")"
-            //      << "\033[0m" << std::endl;
             std::swap(heap[larger], heap[i]);
             i = larger;
         }
@@ -874,10 +861,10 @@ Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box
     , fes_{}
     , prune_box_infeasible_{false}
 {
-    if (config.max_memory < store_.get_mem_size()) {
-        std::cout << config.max_memory << " vs " << store_.get_mem_size() << std::endl;
-        throw std::runtime_error("max_memory too low");
-    }
+    if (config.max_memory < store_.get_mem_size())
+        throw std::runtime_error("max_memory too low: "
+                + std::to_string(config.max_memory) + " < "
+                + std::to_string(store_.get_mem_size()) + " bytes");
     if (!(config.focal_delta >= 0.0))
         throw std::runtime_error("focal_delta must be >= 0");
 
