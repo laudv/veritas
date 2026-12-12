@@ -12,6 +12,7 @@
 #include "block_store.hpp"
 #include "box.hpp"
 #include "box_workspace.hpp"
+#include "feature_ensembles.hpp"
 #include "heuristics.hpp"
 #include "leafiter.hpp"
 #include "tree.hpp"
@@ -277,8 +278,10 @@ private:
         }
         State initial_state;
         load_box_(initial_state);
-        bool success = heuristic->score_root(atfp_, fes_, box_.parent(),
+        bool success = heuristic->score_root(atfp_, box_.parent(),
                                              initial_state);
+        if (success)
+            split_derived_if_unrealizable_(initial_state, box_.parent());
         if (success)
             store_payload_(initial_state);
         push_to_open_if_valid_(std::move(initial_state), success);
@@ -295,7 +298,7 @@ private:
 
         State state = pop_from_focal_();
 
-        if (heuristic->is_solution(state)) {
+        if (state.next_tree == -1) { // no tree left to split on, see heuristics.hpp
             push_solution_(std::move(state));
 
         } else {
@@ -438,9 +441,11 @@ private:
             } else {
                 State child;
                 bool success = search.heuristic->score_child(
-                        search.atfp_, search.fes_, parent, leaf, box, child);
-                if (search.keep_state_(child, success))
+                        search.atfp_, parent, leaf, box, child);
+                if (search.keep_state_(child, success)) {
+                    search.split_derived_if_unrealizable_(child, box.child());
                     search.store_child_(parent, std::move(child));
+                }
             }
             box.restore();
         }
@@ -476,6 +481,20 @@ private:
             return true;
         }
     };
+
+    /**
+     * A state whose main trees are all resolved (next_tree == -1) is a
+     * solution only if its box is realizable; otherwise split it on the FE
+     * tree that FeatureEnsembles::branch_tree picks for its flat box
+     * `flatbox` (see heuristics.hpp).
+     */
+    void split_derived_if_unrealizable_(State& state, const FlatBoxFp& flatbox) {
+        if (state.next_tree != -1 || fes_.empty())
+            return;
+        int g = fes_.branch_tree(flatbox);
+        if (g >= 0)
+            state.next_tree = static_cast<int>(atfp_.size()) + g;
+    }
 
     /**
      * Store the box of a kept child, the parent's box refined by

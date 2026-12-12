@@ -12,8 +12,10 @@
  *
  * Types and members a heuristic H provides:
  *
- * - `H::State`, with `open_score()`, `focal_score()`, `is_valid_state()` and
- *   a `BoxRefFp box`. The engine stores the box (see `sink.child`).
+ * - `H::State`, with `open_score()`, `focal_score()`, `is_valid_state()`, a
+ *   `BoxRefFp box` and an `int next_tree`. The engine stores the box (see
+ *   `sink.child`); `next_tree` is the tree to split the state on (see
+ *   "Split tree" below).
  * - `H::OpenIsWorseT`, `H::FocalIsWorseT`, and the members `open_isworse`
  *   (an OutputStateOpenIsWorse) and `focal_isworse`: `open_isworse` orders
  *   the open list by open score and sets the focal band; `focal_isworse`
@@ -26,17 +28,17 @@
  * - `void prepare(const AddTreeFp& at)`: called once, before `score_root`,
  *   with the ensemble in Fp ranks. A heuristic that precomputes tables
  *   builds them here.
- * - `bool score_root(at, fes, flatbox, State& root)`: scores the root
- *   state, whose box is empty: its flat box `flatbox` is the prune box. False
- *   drops the root (counted in `stats.num_update_scores_fails`).
- * - `bool score_child(at, fes, parent, SplitLeaf leaf, box, State& child)`:
+ * - `bool score_root(at, flatbox, State& root)`: scores the root state,
+ *   whose box is empty: its flat box `flatbox` is the prune box. False drops
+ *   the root (counted in `stats.num_update_scores_fails`).
+ * - `bool score_child(at, parent, SplitLeaf leaf, box, State& child)`:
  *   scores the child of `parent` whose flat box is `box.child()` (the prune
  *   box included). `box.changes()` are its refinements of the parent's flat
  *   box `box.parent()`, propagated derived-feature intervals included.
  *   `leaf` is the leaf whose box refined the child (see SplitLeaf). False
  *   drops the child (counted in `stats.num_update_scores_fails`).
- * - `bool is_solution(const State&) const`: the state is accepted as a
- *   solution instead of being expanded: it has no tree left to split on.
+ *
+ *   Both set the state's scores and its `next_tree`, see "Split tree".
  *
  * Optional members, which the engine uses if a heuristic has them:
  *
@@ -54,9 +56,16 @@
  *   main tree `parent.next_tree` and puts the rest back on open (see
  *   `sink.requeue`), instead of the engine's expansion.
  *
- * `fes` is the search's FeatureEnsembles (see feature_ensembles.hpp; empty
- * if there are none). The engine passes it to each call, like the ensemble
- * `at`.
+ * Split tree: scoring a state (score_root, score_child) sets its
+ * `next_tree`, the heuristic's choice of the main tree to split it on, or
+ * -1 exactly when all main trees are resolved (each has a single leaf that
+ * contains the state's box). The heuristic is responsible for that -1: it
+ * is the only way a state can become a solution. For a state with
+ * `next_tree` == -1, the engine checks the derived features: if the box is
+ * not realizable, it sets `next_tree` to an FE tree (see below). A popped
+ * state whose `next_tree` is still -1 is a solution (SearchImpl::step_);
+ * any other popped state is expanded on `next_tree`. A residual state of
+ * partial expansion keeps its parent's `next_tree`.
  *
  * Flat boxes: the engine builds every flat box that it passes to a
  * heuristic (the root's, `box.parent()` and `box.child()`) as the prune box
@@ -67,9 +76,11 @@
  *
  * Feature-engineering (FE) ensembles: a state whose main trees are all
  * resolved is a solution only if its box is realizable (see
- * FeatureEnsembles::branch_tree). Otherwise its `next_tree` is a tree of an
- * FE ensemble, numbered after the main trees: `at.size() + g`, with g the
- * tree's global index in FeatureEnsembles. Its leaves resolve no main tree,
+ * FeatureEnsembles::branch_tree). Otherwise the engine sets its `next_tree`
+ * to a tree of an FE ensemble, numbered after the main trees:
+ * `at.size() + g`, with g the tree's global index in FeatureEnsembles
+ * (SearchImpl::split_derived_if_unrealizable_). Heuristics do not see the
+ * FE ensembles: only their effect on the flat boxes. Its leaves resolve no main tree,
  * and their values are not bounds on the output: no early cutoff, no
  * precomputed leaf boxes, no partial expansion. The engine propagates every
  * child's box (FeatureEnsembles::propagate) before the child is scored.
@@ -114,7 +125,6 @@
 #include "block_store.hpp"
 #include "box.hpp"
 #include "box_workspace.hpp"
-#include "feature_ensembles.hpp"
 #include "fp_search.hpp" // Config
 #include "interval.hpp"
 #include "leafiter.hpp"
@@ -240,25 +250,6 @@ struct OutputStateOpenIsWorse {
     }
 };
 
-/** Tree `next_tree` of a state: a main tree, or a tree of an FE ensemble
- * (see the file doc). */
-inline const TreeFp& tree_to_split(const AddTreeFp& at,
-                                   const FeatureEnsembles& fes,
-                                   int next_tree) {
-    size_t i = static_cast<size_t>(next_tree);
-    return i < at.size() ? at[i] : fes.tree(i - at.size());
-}
-
-/** The `next_tree` of a state whose main trees are all resolved: -1 if its
- * flatbox `box` is realizable, otherwise the FE tree to split on. */
-inline int fe_next_tree(FeatureEnsembles& fes, size_t num_main_trees,
-                        const FlatBoxFp& box) {
-    if (fes.empty())
-        return -1;
-    int g = fes.branch_tree(box);
-    return g < 0 ? -1 : static_cast<int>(num_main_trees) + g;
-}
-
 /**
  * The leaf whose box refines a child: leaf `node` of main tree `tree`, which
  * the split resolves to that leaf, or of a derived-feature tree
@@ -299,8 +290,8 @@ struct OutputHeuristic {
         : open_isworse{}, focal_isworse{}, leafiter{} {}
 
     /** Score `state` on `flatbox`: prune_box ∩ the state's box. */
-    bool update_scores(const AddTreeFp& at, FeatureEnsembles& fes,
-                       const FlatBoxFp& flatbox, State &state) {
+    bool update_scores(const AddTreeFp& at, const FlatBoxFp& flatbox,
+                       State &state) {
 
         using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
         FloatT best_of_best = OrdLim::worst(open_isworse);
@@ -334,30 +325,22 @@ struct OutputHeuristic {
                         at, state, tree_index, leaf_id);
             }
         }
-        if (state.next_tree == -1)
-            state.next_tree = fe_next_tree(fes, at.size(), flatbox);
         return true; // true = success
     }
 
     /** Scores from scratch on the child's flat box. */
-    bool score_child(const AddTreeFp& at, FeatureEnsembles& fes,
-                     const State& /*parent*/, SplitLeaf /*leaf*/,
-                     const BoxWorkspace& box, State& child) {
-        return update_scores(at, fes, box.child(), child);
+    bool score_child(const AddTreeFp& at, const State& /*parent*/,
+                     SplitLeaf /*leaf*/, const BoxWorkspace& box,
+                     State& child) {
+        return update_scores(at, box.child(), child);
     }
 
     /** Nothing to precompute. */
     void prepare(const AddTreeFp& /*at*/) {}
 
-    bool score_root(const AddTreeFp& at, FeatureEnsembles& fes,
-                    const FlatBoxFp& flatbox, State& root) {
-        return update_scores(at, fes, flatbox, root);
-    }
-
-    /** No tree left to split on: the main trees are resolved and the box
-     * is realizable (see fe_next_tree). */
-    bool is_solution(const State& state) const {
-        return state.next_tree == -1;
+    bool score_root(const AddTreeFp& at, const FlatBoxFp& flatbox,
+                    State& root) {
+        return update_scores(at, flatbox, root);
     }
 
     /** Sub needs to implement this: */
@@ -462,8 +445,8 @@ struct MultiOutputHeuristic {
     }
 
     /** Score `state` on `flatbox`: prune_box ∩ the state's box. */
-    bool update_scores(const AddTreeFp& at, FeatureEnsembles& fes,
-                       const FlatBoxFp& flatbox, State &state) {
+    bool update_scores(const AddTreeFp& at, const FlatBoxFp& flatbox,
+                       State &state) {
         using OrdLimOpen = OrdLimit<FloatT, OpenIsWorse>;
 
         this->initialize_state(at, state);
@@ -533,8 +516,6 @@ struct MultiOutputHeuristic {
                 }
             }
         }
-        if (state.next_tree == -1)
-            state.next_tree = fe_next_tree(fes, at.size(), flatbox);
 
         bool g0_good_enough = open_isworse(gc[0] + hc[0],
                 fail_when_class0_worse_than);
@@ -545,24 +526,18 @@ struct MultiOutputHeuristic {
     }
 
     /** Scores from scratch on the child's flat box. */
-    bool score_child(const AddTreeFp& at, FeatureEnsembles& fes,
-                     const State& /*parent*/, SplitLeaf /*leaf*/,
-                     const BoxWorkspace& box, State& child) {
-        return update_scores(at, fes, box.child(), child);
+    bool score_child(const AddTreeFp& at, const State& /*parent*/,
+                     SplitLeaf /*leaf*/, const BoxWorkspace& box,
+                     State& child) {
+        return update_scores(at, box.child(), child);
     }
 
     /** Nothing to precompute. */
     void prepare(const AddTreeFp& /*at*/) {}
 
-    bool score_root(const AddTreeFp& at, FeatureEnsembles& fes,
-                    const FlatBoxFp& flatbox, State& root) {
-        return update_scores(at, fes, flatbox, root);
-    }
-
-    /** No tree left to split on: the main trees are resolved and the box
-     * is realizable (see fe_next_tree). */
-    bool is_solution(const State& state) const {
-        return state.next_tree == -1;
+    bool score_root(const AddTreeFp& at, const FlatBoxFp& flatbox,
+                    State& root) {
+        return update_scores(at, flatbox, root);
     }
 
     void initialize_state(const AddTreeFp& at, OutputState& state) {
@@ -646,6 +621,8 @@ struct PointerOutputState {
  * before score_child, so the propagated engineered-feature intervals are in
  * `box.changes()`, and the main trees whose thresholds on an engineered
  * feature they crossed are advanced like for any other refinement.
+ * Realizability is the engine's: finalize_state sets next_tree to -1 when
+ * all main trees are resolved.
  *
  * PtrT is uint8_t or uint16_t; Config::get_search picks the smallest that
  * fits the largest tree (see `max_num_leaves`).
@@ -906,11 +883,10 @@ struct PointerOutputHeuristic {
     }
 
     /**
-     * Fill hscore and next_tree of `state` from scratch_.ptrs and the
-     * state's flatbox `box`. gscore and fscore are already up to date.
+     * Fill hscore and next_tree of `state` from scratch_.ptrs. gscore and
+     * fscore are already up to date.
      */
-    bool finalize_state(FeatureEnsembles& fes, const FlatBoxFp& box,
-                        State& state) {
+    bool finalize_state(State& state) {
         using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
         FloatT best_of_best = OrdLim::worst(open_isworse);
 
@@ -927,24 +903,15 @@ struct PointerOutputHeuristic {
                 state.next_tree = static_cast<int>(i);
             }
         }
-        if (state.next_tree == -1)
-            state.next_tree = fe_next_tree(fes, trees_.size(), box);
-
         return true;
     }
 
     void prepare(const AddTreeFp& at) { build_tables(at); }
 
-    /** No tree left to split on: the main trees are resolved and the box
-     * is realizable (see fe_next_tree). */
-    bool is_solution(const State& state) const {
-        return state.next_tree == -1;
-    }
-
     /** From-scratch computation of the root's pointers and scores. Children
      * are scored incrementally, see score_child. */
-    bool score_root(const AddTreeFp& at, FeatureEnsembles& fes,
-                    const FlatBoxFp& flatbox, State& state) {
+    bool score_root(const AddTreeFp& at, const FlatBoxFp& flatbox,
+                    State& state) {
         std::fill(scratch_.ptrs.begin(), scratch_.ptrs.end(), PtrT{0});
         state.gscore = at.base_score(0);
         state.fscore = 0;
@@ -954,7 +921,7 @@ struct PointerOutputHeuristic {
                 return false;
             }
         }
-        return finalize_state(fes, flatbox, state);
+        return finalize_state(state);
     }
 
     /** Leaf `leaf`'s index into values_ (and leaf_box_begin_). */
@@ -1054,9 +1021,8 @@ struct PointerOutputHeuristic {
      * the child's flat box. False if such a tree has no overlapping leaf
      * left.
      */
-    bool score_child(const AddTreeFp& /*at*/, FeatureEnsembles& fes,
-                     const State& parent, SplitLeaf leaf,
-                     const BoxWorkspace& box, State& state) {
+    bool score_child(const AddTreeFp& /*at*/, const State& parent,
+                     SplitLeaf leaf, const BoxWorkspace& box, State& state) {
         resolve_split_leaf(parent, leaf, state);
         for (const Refinement& r : box.changes())
             touch_refinement(r.feat_id, r.from, r.to);
@@ -1066,7 +1032,7 @@ struct PointerOutputHeuristic {
             state.hscore = Limits<FloatT>::max;
             return false;
         }
-        return finalize_state(fes, box.child(), state);
+        return finalize_state(state);
     }
 
     /** Start the child from its parent's pointers and scores, with the
