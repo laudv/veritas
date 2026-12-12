@@ -240,6 +240,75 @@ class TestFeatureEnsemblesRandom(unittest.TestCase):
                 self.assertEqual(steps[(HeuristicType.MIN_OUTPUT, False)],
                                  steps[(HeuristicType.MIN_POINTER_OUTPUT, False)])
 
+    def test_lockstep(self):
+        """Basic and Pointer compute the same bounds, so with FE ensembles
+        too they must expand the same states in the same order: compare
+        them after every step, with best-first and focal search, with and
+        without an ignore threshold (Pointer's early cutoff). The chain
+        case splits on FE trees whose root paths constrain a feature twice.
+
+        A child that Pointer cuts off is never propagated, so it is counted
+        as ignored where Basic may count it as FE-infeasible: only the sum
+        of the two counts must match."""
+        num_cut_off = 0
+        for seed in range(4):
+            for chain in (False, True):
+                M, fes = self.models(seed, chain)
+                true_max, true_min = brute_force(M, fes, self.NUM_INPUTS, {})
+                for d in ("max", "min"):
+                    hb, hp = ((HeuristicType.MAX_OUTPUT, HeuristicType.MAX_POINTER_OUTPUT)
+                              if d == "max" else
+                              (HeuristicType.MIN_OUTPUT, HeuristicType.MIN_POINTER_OUTPUT))
+                    opt = true_max if d == "max" else true_min
+                    for eps in (1.0, 0.8):
+                        for frac in (None, 0.5):
+                            with self.subTest(seed=seed, chain=chain, d=d, eps=eps, frac=frac):
+                                num_cut_off += self.check_lockstep(
+                                        M, fes, hb, hp, eps, frac, opt)
+        self.assertGreater(num_cut_off, 0)
+
+    @staticmethod
+    def lockstep_search(M, fes, h, eps, threshold):
+        c = Config(h)
+        c.focal_eps = eps
+        c.stop_when_optimal = False
+        c.stop_when_num_solutions_exceeds = 50
+        if threshold is not None:
+            c.ignore_state_when_worse_than = threshold
+        return c.get_search(M, [], [FeatureEnsemble(at, f) for at, f in fes])
+
+    def check_lockstep(self, M, fes, hb, hp, eps, frac, opt):
+        threshold = None
+        if frac is not None:
+            root = self.lockstep_search(M, fes, hb, eps, None).current_bounds().top_of_open
+            threshold = opt - frac * (root - opt)
+        sb = self.lockstep_search(M, fes, hb, eps, threshold)
+        sp = self.lockstep_search(M, fes, hp, eps, threshold)
+        # Pointer sums gscore in a different order; atleast is -inf or inf
+        # before the first solution.
+        close = lambda a, b: a == b or abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+        rb = rp = StopReason.NONE
+        step = 0
+        while rb == StopReason.NONE and step < 5000:
+            rb, rp = sb.step(), sp.step()
+            step += 1
+            bb, bp = sb.current_bounds(), sp.current_bounds()
+            tb, tp = sb.stats, sp.stats
+            state = (f"step {step}: {rb} vs {rp}, top {bb.top_of_open} vs "
+                     f"{bp.top_of_open}, sols {sb.num_solutions()} vs {sp.num_solutions()}")
+            self.assertEqual(rb, rp, state)
+            self.assertTrue(close(bb.top_of_open, bp.top_of_open), state)
+            self.assertTrue(close(bb.atleast, bp.atleast), state)
+            self.assertEqual(sb.num_solutions(), sp.num_solutions(), state)
+            self.assertEqual(tb.num_update_scores_fails, tp.num_update_scores_fails, state)
+            self.assertEqual(tb.num_states_ignored + tb.num_fe_infeasible,
+                             tp.num_states_ignored + tp.num_fe_infeasible, state)
+            self.assertEqual(tb.num_states_cut_off, 0)
+        self.assertGreater(sb.num_solutions(), 0)
+        for i in range(sb.num_solutions()):
+            self.assertTrue(close(sb.get_solution(i).output, sp.get_solution(i).output))
+        return sp.stats.num_states_cut_off
+
     def test_prune_box(self):
         """A prune box on an input and on both engineered features."""
         M, fes = self.models(3, True)
