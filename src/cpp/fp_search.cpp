@@ -10,10 +10,12 @@
  * One step (step_):
  *
  *     pop_from_focal_          best focal score in the focal band of open
- *     next_tree == -1?         solution: push_solution_
+ *     load_box_                its flat box (prune box ∩ box) → box_
+ *     split_tree_              next_tree, or an FE tree if all main trees
+ *                              are resolved and the box is not realizable
+ *     -1?                      solution: push_solution_
  *     otherwise expand_:
- *       load_box_              parent's flat box (prune box ∩ box) → box_
- *       for each leaf of next_tree that overlaps it (LeafIter),
+ *       for each leaf of the split tree that overlaps the box (LeafIter),
  *       or the heuristic's expand_partial:
  *         [child_bound]        early cutoff (sink.ignore)
  *         ChildSink::child:
@@ -21,13 +23,13 @@
  *           fes_.propagate     FE bounds; empty → num_fe_infeasible
  *           score_child        the heuristic: scores and next_tree
  *           keep_state_        valid, scored, not ignored
- *           split_derived_if_unrealizable_
  *           store_child_       box (from box_.changes()), payload → open
  *           box_.restore
  *     stop checks              optimal, number of solutions, bound
  *
  * init_ does the same for the root: prepare, load_box_, score_root on the
- * prune box, split_derived_if_unrealizable_, push to open.
+ * prune box, keep_state_, store its payload, push to open. An infeasible
+ * prune box (FE bounds) gives no root.
  *
  * Copyright 2023 DTAI Research Group - KU Leuven.
  * License: Apache License 2.0
@@ -304,11 +306,10 @@ private:
         load_box_(initial_state);
         bool success = heuristic->score_root(atfp_, box_.parent(),
                                              initial_state);
-        if (success) {
-            split_derived_if_unrealizable_(initial_state, box_.parent());
+        if (keep_state_(initial_state, success)) {
             store_payload_(initial_state);
+            push_to_open_(std::move(initial_state));
         }
-        push_to_open_if_valid_(std::move(initial_state), success);
     }
 
     StopReason step_() {
@@ -321,13 +322,15 @@ private:
         ++stats.num_steps;
 
         State state = pop_from_focal_();
+        load_box_(state);
+        int split = split_tree_(state);
 
-        if (state.next_tree == -1) { // no tree left to split on, see heuristics.hpp
+        if (split == -1) { // no tree left to split on, see heuristics.hpp
             push_solution_(std::move(state));
 
         } else {
             try {
-                expand_(state);
+                expand_(state, split);
             } catch (const BlockStoreOOM&) {
                 /*
                  * This leaves Veritas in an invalid state because some state
@@ -379,14 +382,30 @@ private:
      * num_box_features_ features (see the file doc of heuristics.hpp).
      */
     void load_box_(const State& state) {
+        expand_iter_.clear(); // an exception may have left it mid-iteration
         expand_iter_.setup_flatbox(state.box, prune_box_);
         box_.load(expand_iter_.flatbox, num_box_features_);
     }
 
     /**
-     * Generate the children of `parent` (see "Expansion" in heuristics.hpp):
-     * one child per leaf of the split tree `parent.next_tree` that overlaps
-     * the parent's flat box, in LeafIter order. A leaf of a main tree
+     * The tree to split the popped `state` on, its box loaded in box_: the
+     * heuristic's `next_tree`, or, if all main trees are resolved
+     * (`next_tree` == -1) and the box is not realizable, the FE tree that
+     * FeatureEnsembles::branch_tree picks, numbered `at.size() + g`. -1: the
+     * state is a solution (see "Split tree" in heuristics.hpp).
+     */
+    int split_tree_(const State& state) {
+        if (state.next_tree != -1 || fes_.empty())
+            return state.next_tree;
+        int g = fes_.branch_tree(box_.parent());
+        return g < 0 ? -1 : static_cast<int>(atfp_.size()) + g;
+    }
+
+    /**
+     * Generate the children of `parent`, whose flat box is loaded in box_
+     * (see "Expansion" in heuristics.hpp): one child per leaf of the split
+     * tree `split` (see split_tree_) that overlaps the parent's flat box, in
+     * LeafIter order. A leaf of a main tree
      * resolves that tree (SplitLeaf::tree); a leaf of an FE tree resolves
      * none. The child's box is the parent's box refined by the leaf's box
      * if the heuristic has it precomputed (leaf_box, main trees only), and
@@ -406,13 +425,11 @@ private:
      * the same bounds search identically (see compare_lockstep in
      * test_search.cpp).
      */
-    void expand_(const State& parent) {
-        expand_iter_.clear(); // the sink may have thrown BlockStoreOOM mid-iteration
-        load_box_(parent);
+    void expand_(const State& parent, int split) {
         ChildSink sink{*this};
 
-        size_t split = static_cast<size_t>(parent.next_tree);
-        bool is_main = split < atfp_.size();
+        size_t s = static_cast<size_t>(split);
+        bool is_main = s < atfp_.size();
         if constexpr (HAS_EXPAND_PARTIAL) {
             if (is_main && config.partial_expansion) {
                 heuristic->expand_partial(parent, box_, sink);
@@ -420,9 +437,8 @@ private:
             }
         }
 
-        const TreeFp& t = is_main ? atfp_[split]
-                                  : fes_.tree(split - atfp_.size());
-        int tree = is_main ? parent.next_tree : -1;
+        const TreeFp& t = is_main ? atfp_[s] : fes_.tree(s - atfp_.size());
+        int tree = is_main ? split : -1;
         expand_iter_.setup_tree(t);
         for (NodeId n = expand_iter_.next(); n != -1; n = expand_iter_.next()) {
             SplitLeaf leaf{tree, n};
@@ -466,10 +482,8 @@ private:
                 State child;
                 bool success = search.heuristic->score_child(
                         search.atfp_, parent, leaf, box, child);
-                if (search.keep_state_(child, success)) {
-                    search.split_derived_if_unrealizable_(child, box.child());
+                if (search.keep_state_(child, success))
                     search.store_child_(parent, std::move(child));
-                }
             }
             box.restore();
         }
@@ -508,20 +522,6 @@ private:
     };
 
     /**
-     * A state whose main trees are all resolved (next_tree == -1) is a
-     * solution only if its box is realizable; otherwise split it on the FE
-     * tree that FeatureEnsembles::branch_tree picks for its flat box
-     * `flatbox` (see heuristics.hpp).
-     */
-    void split_derived_if_unrealizable_(State& state, const FlatBoxFp& flatbox) {
-        if (state.next_tree != -1 || fes_.empty())
-            return;
-        int g = fes_.branch_tree(flatbox);
-        if (g >= 0)
-            state.next_tree = static_cast<int>(atfp_.size()) + g;
-    }
-
-    /**
      * Store the box of a kept child, the parent's box refined by
      * box_.changes(), and the heuristic's payload, and push the child to
      * open. May throw BlockStoreOOM.
@@ -549,13 +549,14 @@ private:
     }
 
     /**
-     * False if `state` is not pushed to open; counted in `stats` unless the
-     * state is invalid. A failed scoring may leave the state invalid (e.g.
-     * an empty child of a partially expanded state, see
-     * PointerOutputHeuristic), so it is checked first.
+     * Whether a `scored` state goes to open: false if scoring failed, if the
+     * state is invalid, or if it is worse than
+     * Config::ignore_state_when_worse_than (counted in `stats`, except
+     * invalid states). Scoring is checked first: a failed scoring may leave
+     * the state's scores unset.
      */
-    bool keep_state_(const State& state, bool update_score_success) {
-        if (!update_score_success) {
+    bool keep_state_(const State& state, bool scored) {
+        if (!scored) {
             ++stats.num_update_scores_fails;
         } else if (!state.is_valid_state()) {
             // dropped: a tree has no leaf left that overlaps the box
@@ -567,11 +568,6 @@ private:
             return true;
         }
         return false;
-    }
-
-    void push_to_open_if_valid_(State&& state, bool update_score_success) {
-        if (keep_state_(state, update_score_success))
-            push_to_open_(std::move(state));
     }
 
 

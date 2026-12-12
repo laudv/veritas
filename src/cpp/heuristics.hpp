@@ -61,12 +61,13 @@
  * `next_tree`, the heuristic's choice of the main tree to split it on, or
  * -1 exactly when all main trees are resolved (each has a single leaf that
  * contains the state's box). The heuristic is responsible for that -1: it
- * is the only way a state can become a solution. For a state with
- * `next_tree` == -1, the engine checks the derived features: if the box is
- * not realizable, it sets `next_tree` to an FE tree (see below). A popped
- * state whose `next_tree` is still -1 is a solution (SearchImpl::step_);
- * any other popped state is expanded on `next_tree`. A residual state of
- * partial expansion keeps its parent's `next_tree`.
+ * is the only way a state can become a solution. Only the heuristic sets
+ * `next_tree`. When a state is popped (SearchImpl::step_,
+ * SearchImpl::split_tree_), a `next_tree` other than -1 is the tree it is
+ * expanded on. For -1, the engine checks the derived features: if the box
+ * is not realizable, the state is expanded on an FE tree (see below),
+ * otherwise it is a solution. A residual state of partial expansion keeps
+ * its parent's `next_tree`.
  *
  * Flat boxes: the engine builds every flat box that it passes to a
  * heuristic (the root's, `box.parent()` and `box.child()`) as the prune box
@@ -77,10 +78,11 @@
  *
  * Feature-engineering (FE) ensembles: a state whose main trees are all
  * resolved is a solution only if its box is realizable (see
- * FeatureEnsembles::branch_tree). Otherwise the engine sets its `next_tree`
- * to a tree of an FE ensemble, numbered after the main trees:
- * `at.size() + g`, with g the tree's global index in FeatureEnsembles
- * (SearchImpl::split_derived_if_unrealizable_). The leaves of an FE tree
+ * FeatureEnsembles::branch_tree). Otherwise the engine expands it on a tree
+ * of an FE ensemble, numbered after the main trees: `at.size() + g`, with g
+ * the tree's global index in FeatureEnsembles (SearchImpl::split_tree_). It
+ * decides this when the state is popped, not when it is scored: most
+ * states are never popped. The leaves of an FE tree
  * resolve no main tree, and their values are not bounds on the output: no
  * early cutoff, no precomputed leaf boxes, no partial expansion. The engine
  * propagates every child's box (FeatureEnsembles::propagate) before the
@@ -89,8 +91,9 @@
  *
  * Expansion (SearchImpl::expand_): the engine loads the parent's flat box
  * into a BoxWorkspace `box` (`box.parent()`), and generates one child per
- * leaf of `parent.next_tree` that overlaps it, in LeafIter order. A
- * heuristic with `expand_partial` takes over instead when partial expansion
+ * leaf of the split tree (`parent.next_tree`, or an FE tree, see "Split
+ * tree") that overlaps it, in LeafIter order. A heuristic with
+ * `expand_partial` takes over instead for main trees when partial expansion
  * is on. The children are passed to SearchImpl::ChildSink (fp_search.cpp),
  * which `expand_partial` also uses:
  *
@@ -165,8 +168,8 @@ struct OutputState {
     FloatT fscore;
 
     /**
-     * Which tree do we merge into this state next? This is determined by
-     * the heuristic computation.
+     * The main tree to split this state on, or -1 if all main trees are
+     * resolved (see "Split tree" in the file doc).
      */
     int next_tree;
 
