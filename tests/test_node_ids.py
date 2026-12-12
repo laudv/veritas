@@ -159,6 +159,32 @@ class TestNodeIds(unittest.TestCase):
                 self.assertSameNodeIds(at0[0], at[0])
                 self.assertSameNodeIds(at1[0], at[1])
 
+    def test_make_multiclass(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                at = singleclass_at(order)
+                self.assertSameNodeIds(at[0], at.make_multiclass(1, 3)[0])
+
+    def test_add_trees_class(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                at = singleclass_at(order)
+                at2 = AddTree(3, AddTreeType.REGR)
+                at2.add_trees(at, 1)
+                self.assertSameNodeIds(at[0], at2[0])
+
+    def test_make_singleclass(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                at = multiclass_at(order)
+                self.assertSameNodeIds(at[0], at.make_singleclass(1)[0])
+
+    def test_contrast_classes(self):
+        for order in SPLIT_ORDERS:
+            with self.subTest(order=order):
+                at = multiclass_at(order)
+                self.assertSameNodeIds(at[0], at.contrast_classes(2, 0)[0])
+
 
 if __name__ == "__main__":
     unittest.main()

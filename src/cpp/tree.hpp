@@ -402,6 +402,12 @@ public:
         return new_tree;
     }
 
+    /** `copy_structure` into a tree of the same type, keeping the splits. */
+    SelfT copy_structure_same_splits(int num_leaf_values) const {
+        return copy_structure<SelfT>(num_leaf_values,
+                                     [](const SplitType& s) { return s; });
+    }
+
     /** Prune all branches that are never taken for examples in the given box.
      * The pruned tree has new node ids. */
     SelfT prune(const BoxRefT& box) const;
@@ -488,30 +494,18 @@ public:
 
     /**
      * Only if this tree has `num_leaf_values() == 1`, move the leaf values to
-     * position `c` in a vector of leaf values of size `num_leaf_values`.
+     * position `c` in a zero vector of leaf values of size `num_leaf_values`.
+     * The new tree has the same node ids.
      */
     SelfT make_multiclass(int c, int num_leaf_values) const {
         if (this->num_leaf_values() != 1)
             throw std::runtime_error("make_multiclass on multiclass tree");
         if (c >= num_leaf_values)
             throw std::runtime_error("c >= num_leaf_values");
-        SelfT new_tree(num_leaf_values);
-        make_multiclass(c, new_tree, root(), new_tree.root());
+        SelfT new_tree = copy_structure_same_splits(num_leaf_values);
+        for (NodeId id : get_leaf_ids())
+            new_tree.leaf_value(id, c) = leaf_value(id, 0);
         return new_tree;
-    }
-
-    /**
-     * Only if this tree has `num_leaf_values() == 1`, move the leaf values to
-     * position `c` in a zero vector of leaf values of size `num_leaf_values`.
-     */
-    void make_multiclass(int c, SelfT& new_tree, NodeId n, NodeId m) const {
-        if (is_internal(n)) {
-            new_tree.split(m, get_split(n));
-            make_multiclass(c, new_tree, left(n), new_tree.left(m));
-            make_multiclass(c, new_tree, right(n), new_tree.right(m));
-        } else {
-            new_tree.leaf_value(m, c) = leaf_value(n, 0);
-        }
     }
 
     /** Swap class 0 and class c */
@@ -520,24 +514,16 @@ public:
             std::swap(leaf_value(n, 0), leaf_value(n, c));
     }
 
+    /** Only leaf value `c`, as a single-class tree with the same node ids. */
     SelfT make_singleclass(int c) const {
         if (num_leaf_values() == 0)
             throw std::runtime_error("already singleclass");
         if (c >= num_leaf_values())
             throw std::runtime_error("c >= num_leaf_values");
-        SelfT new_tree(1);
-        make_singleclass(c, new_tree, root(), new_tree.root());
+        SelfT new_tree = copy_structure_same_splits(1);
+        for (NodeId id : get_leaf_ids())
+            new_tree.leaf_value(id, 0) = leaf_value(id, c);
         return new_tree;
-    }
-
-    void make_singleclass(int c, SelfT& new_tree, NodeId n, NodeId m) const {
-        if (is_internal(n)) {
-            new_tree.split(m, get_split(n));
-            make_singleclass(c, new_tree, left(n), new_tree.left(m));
-            make_singleclass(c, new_tree, right(n), new_tree.right(m));
-        } else {
-            new_tree.leaf_value(m, 0) = leaf_value(n, c);
-        }
     }
 
     bool is_all_zeros(int c) const { return is_all_zeros(c, root()); }
@@ -550,6 +536,8 @@ public:
         }
     }
 
+    /** Leaf value `pos_c` minus leaf value `neg_c`, as a single-class tree
+     * with the same node ids. */
     SelfT contrast_classes(int pos_c, int neg_c) const {
         if (num_leaf_values() == 0)
             throw std::runtime_error("already singleclass");
@@ -557,19 +545,10 @@ public:
             throw std::runtime_error("pos_c >= num_leaf_values");
         if (neg_c >= num_leaf_values())
             throw std::runtime_error("neg_c >= num_leaf_values");
-        SelfT new_tree(1);
-        contrast_classes(pos_c, neg_c, new_tree, root(), new_tree.root());
+        SelfT new_tree = copy_structure_same_splits(1);
+        for (NodeId id : get_leaf_ids())
+            new_tree.leaf_value(id, 0) = leaf_value(id, pos_c) - leaf_value(id, neg_c);
         return new_tree;
-    }
-
-    void contrast_classes(int pos_c, int neg_c, SelfT& new_tree, NodeId n, NodeId m) const {
-        if (is_internal(n)) {
-            new_tree.split(m, get_split(n));
-            contrast_classes(pos_c, neg_c, new_tree, left(n), new_tree.left(m));
-            contrast_classes(pos_c, neg_c, new_tree, right(n), new_tree.right(m));
-        } else {
-            new_tree.leaf_value(m, 0) = leaf_value(n, pos_c) - leaf_value(n, neg_c);
-        }
     }
 
     bool subtree_equals(NodeId n, const SelfT& other, NodeId m) const {
