@@ -24,7 +24,6 @@ import unittest
 import warnings
 
 import numpy as np
-
 from veritas import AddTree, AddTreeType, Config, FeatMap, HeuristicType, StopReason
 
 # Leaf values by path from the root ('l' = left, 'r' = right). Distinct and
