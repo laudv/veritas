@@ -18,7 +18,9 @@ and checks that the copy has the same node id at every position in the tree.
 
 import unittest
 
-from veritas import AddTree, AddTreeType
+import numpy as np
+
+from veritas import AddTree, AddTreeType, Config, FeatMap, HeuristicType, StopReason
 
 # Leaf values by path from the root ('l' = left, 'r' = right). Distinct and
 # nonzero so no tree is dropped as all-zero and no leaf is confused with another.
@@ -184,6 +186,49 @@ class TestNodeIds(unittest.TestCase):
             with self.subTest(order=order):
                 at = multiclass_at(order)
                 self.assertSameNodeIds(at[0], at.contrast_classes(2, 0)[0])
+
+    # Transforms that change the splits.
+
+    def test_featmap_transform(self):
+        for order in SPLIT_ORDERS:
+            for instance in [0, 1]:
+                with self.subTest(order=order, instance=instance):
+                    at = singleclass_at(order)
+                    fm = FeatMap(3)
+                    self.assertSameNodeIds(at[0], fm.transform(at, instance)[0])
+
+    # Leaf ids reported by the search.
+
+    def test_search_solution_nodes(self):
+        # The search runs on an internal copy of the AddTree. The leaf ids it
+        # reports should be leaf ids of the given AddTree: the leaf that a point
+        # in the solution's box ends up in.
+        for order in SPLIT_ORDERS:
+            for heuristic in [HeuristicType.MAX_OUTPUT, HeuristicType.MIN_OUTPUT]:
+                with self.subTest(order=order, heuristic=heuristic):
+                    at = singleclass_at(order)
+                    config = Config(heuristic)
+                    config.stop_when_optimal = False  # enumerate all 5 leaves
+                    search = config.get_search(at)
+                    done = StopReason.NONE
+                    while done == StopReason.NONE:
+                        done = search.steps(100)
+                    self.assertEqual(done, StopReason.NO_MORE_OPEN)
+                    self.assertEqual(search.num_solutions(), 5)
+                    for i in range(search.num_solutions()):
+                        sol = search.get_solution(i)
+                        x = point_in_box(sol.box(), num_features=3)
+                        leaf = at[0].eval_node(x, at[0].root())[0]
+                        self.assertEqual(search.get_solution_nodes(i), [leaf])
+
+
+def point_in_box(box, num_features):
+    """A point inside the box; unconstrained features are 0.5."""
+    x = np.full((1, num_features), 0.5)
+    for feat_id, ival in box.items():
+        lo = ival.lo if np.isfinite(ival.lo) else ival.hi - 1.0
+        x[0, feat_id] = lo
+    return x
 
 
 if __name__ == "__main__":
