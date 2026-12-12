@@ -12,7 +12,7 @@ from veritas import *
 #                                             /    \
 #                                            70    80
 
-at = AddTree(1)  # Empty ensemble with int his case 1 value in the leafs
+at = AddTree(1, AddTreeType.REGR)  # Empty regression ensemble, 1 value per leaf
 t = at.add_tree()
 t.split(t.root(), 0, 2)  # split(node_id, feature_id, split_value)
 t.split(t.left(t.root()), 0, 1)
@@ -52,10 +52,10 @@ clf = RandomForestClassifier(max_depth=4, random_state=0, n_estimators=3)
 clf.fit(X, Y)
 
 # Convert the RandomForestClassifier model to a Veritas tree ensemble
-at = veritas.get_addtree(clf)
+at_rf = veritas.get_addtree(clf)
 
-print(at)
-for tree in at:
+print(at_rf)
+for tree in at_rf:
     print(tree)
 ### </PART>
 
@@ -72,9 +72,11 @@ myModel = [[10, 20, 0], [12, 13, 0]]  # [left leaf, Right leaf, Boolean Feature]
 
 
 class MyAddTreeConverter(AddTreeConverter):
-    def get_addtree(self, model):
+    def convert(self, model, silent, handle_missing=False):
         # Implement AddTreeConverter using your own model
-        addtree = AddTree(1)
+        if not isinstance(model, list):
+            raise InapplicableAddTreeConverter()
+        addtree = AddTree(1, AddTreeType.REGR)
 
         for tree in model:
             t = addtree.add_tree()
@@ -102,7 +104,7 @@ print("---------------\n")
 ### <PART max_output>
 # What is the maximum of the ensemble?
 config = Config(HeuristicType.MAX_OUTPUT)
-s = config.get_search(at, {})
+s = config.get_search(at)
 
 s.steps(100)
 
@@ -134,7 +136,7 @@ s.steps(100)
 print("Minimum with feature0 in [3, 5]")
 if s.num_solutions() > 0:
     sol = s.get_solution(0)
-    print("- current best solution:", -sol.output, "->", "optimal" if s.is_optimal() else "suboptimal", "solution")
+    print("- current best solution:", sol.output, "->", "optimal" if s.is_optimal() else "suboptimal", "solution")
     print("- feature value ranges", sol.box())
     sol_nodes = s.get_solution_nodes(0)
     print(
@@ -144,6 +146,27 @@ if s.num_solutions() > 0:
         [at[i].get_leaf_value(n, 0) for i, n in enumerate(sol_nodes)],
     )
 ### </PART>
+
+print("---------------\n")
+### <PART derived_feature>
+# A derived feature: feature 3 is the output of another ensemble E. What is
+# the maximum of `at` for the inputs with E(x) >= 0.5?
+E = AddTree(1, AddTreeType.REGR)
+t = E.add_tree()
+t.split(t.root(), 0, 3)  # E(x) = 1 if feature0 < 3, else 0
+t.set_leaf_value(t.left(t.root()), 1)
+t.set_leaf_value(t.right(t.root()), 0)
+
+prune_box = [(3, Interval.from_lo(0.5))]  # E(x) >= 0.5
+config = Config(HeuristicType.MAX_INCREMENTAL_OUTPUT)
+s = config.get_search(at, prune_box, derived_features=[DerivedFeature(E, 3)])
+s.steps(100)
+
+sol = s.get_solution(0)
+print("Maximum with E(x) >= 0.5:", sol.output, "optimal:", s.is_optimal())
+print("- feature value ranges", sol.box())
+### </PART>
+
 
 print("---------------\n")
 ### <PART featmap>
@@ -222,7 +245,7 @@ print("output for example", example, "is", at.eval(example)[0])
 ### <PART robustness1>
 from veritas import VeritasRobustnessSearch
 
-rob = VeritasRobustnessSearch(None, at, example, start_delta=5.0)
+rob = VeritasRobustnessSearch(example, 5.0, None, at)
 delta, delta_lo, delta_up = rob.search()
 
 print("adversarial examples:", rob.generated_examples, "with outputs", at.eval(np.array(rob.generated_examples)))

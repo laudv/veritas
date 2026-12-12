@@ -145,6 +145,64 @@ The output is an AddTree consisting of 3 trees, as was defined in the XGBClassif
 
 !output PART get_addtree_example!
 
+## Search
+
+Veritas searches the input space for the inputs that maximize or minimize
+the output of an ensemble. A `Search` splits the input space into boxes,
+the regions in which every tree reaches the same leaf, and expands the
+most promising box first. Take this ensemble of two trees:
+
+!code PART example_at!
+
+!output PART example_at!
+
+### Finding the maximum
+
+!code PART max_output!
+
+!output PART max_output!
+
+`s.get_solution(i)` returns the solutions found so far, best first.
+`sol.box()` gives the intervals of the features for which the trees reach
+the leaves `s.get_solution_nodes(i)`: every input in the box has output
+`sol.output`. A feature missing from the box does not change the output.
+`s.is_optimal()` tells whether the best solution is the optimum.
+
+### Constraining the inputs
+
+A prune box restricts the search to the inputs inside it: a list of
+`(feat_id, Interval)` pairs, sorted by feature id. Robustness checks use
+the same mechanism, with a box around the example.
+
+!code PART min_output_constrained!
+
+!output PART min_output_constrained!
+
+### Choosing a heuristic
+
+- `MAX_OUTPUT` / `MIN_OUTPUT`: the basic heuristic. It recomputes the bound
+  of every tree for every state.
+- `MAX_INCREMENTAL_OUTPUT` / `MIN_INCREMENTAL_OUTPUT`: the same bounds,
+  computed from the parent state for only the trees that changed. Faster,
+  and needed for `Config.partial_expansion`. Ties between states may be
+  broken in another order than with `MAX_OUTPUT` / `MIN_OUTPUT`; the
+  optimum is the same.
+- `MULTI_MAX_MAX_OUTPUT_DIFF`: for a multiclass ensemble, the largest
+  margin `max_x f_0(x) - max_{c >= 1} f_c(x)`. Queries that decompose per
+  class, such as `max_x f_0(x) - min_{c >= 1} f_c(x)`, run one ordinary
+  search per class with `veritas.contrast_searches`.
+
+### Derived features
+
+A derived feature is a feature defined as the output of another ensemble:
+`DerivedFeature(E, feat_id)` makes feature `feat_id` equal to `E(x)`. The
+main ensemble may split on it, and the prune box may constrain it, which
+restricts the search to the inputs for which `E(x)` lies in that interval.
+
+!code PART derived_feature!
+
+!output PART derived_feature!
+
 ## Cite Veritas
 
 > Versatile Verification of Tree Ensembles.

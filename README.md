@@ -150,10 +150,10 @@ clf = RandomForestClassifier(max_depth=4, random_state=0, n_estimators=3)
 clf.fit(X, Y)
 
 # Convert the RandomForestClassifier model to a Veritas tree ensemble
-at = veritas.get_addtree(clf)
+at_rf = veritas.get_addtree(clf)
 
-print(at)
-for tree in at:
+print(at_rf)
+for tree in at_rf:
     print(tree)
 ```
 
@@ -196,6 +196,194 @@ Node(id=0, split=[F1 < 0.522767], sz=13, left=1, right=2)
 │  │  └─ Leaf(id=10, sz=1, value=[1])
 └─ Leaf(id=2, sz=1, value=[0])
 
+```
+
+## Search
+
+Veritas searches the input space for the inputs that maximize or minimize
+the output of an ensemble. A `Search` splits the input space into boxes,
+the regions in which every tree reaches the same leaf, and expands the
+most promising box first. Take this ensemble of two trees:
+
+```python
+import numpy as np
+from veritas import *
+
+# Manually create a two-tree ensemble
+#
+#       F0 < 2                     F0 < 3
+#       /    \                     /    \
+#   F0 < 1   F0 < 3     +     F1 < 5     F1 < 0
+#   /   \     /   \           /   \       /    \
+#  3     4   5     6         30   40     50     F2
+#                                             /    \
+#                                            70    80
+
+at = AddTree(1, AddTreeType.REGR)  # Empty regression ensemble, 1 value per leaf
+t = at.add_tree()
+t.split(t.root(), 0, 2)  # split(node_id, feature_id, split_value)
+t.split(t.left(t.root()), 0, 1)
+t.split(t.right(t.root()), 0, 3)
+t.set_leaf_value(t.left(t.left(t.root())), 3)
+t.set_leaf_value(t.right(t.left(t.root())), 4)
+t.set_leaf_value(t.left(t.right(t.root())), 5)
+t.set_leaf_value(t.right(t.right(t.root())), 6)
+
+t = at.add_tree()
+t.split(t.root(), 0, 3)
+t.split(t.left(t.root()), 1, 5)
+t.split(t.right(t.root()), 1, 0)
+t.split(t.right(t.right(t.root())), 2)  # Boolean split (ie < 1.0)
+t.set_leaf_value(t.left(t.left(t.root())), 30)
+t.set_leaf_value(t.right(t.left(t.root())), 40)
+t.set_leaf_value(t.left(t.right(t.root())), 50)
+t.set_leaf_value(t.left(t.right(t.right(t.root()))), 70)
+t.set_leaf_value(t.right(t.right(t.right(t.root()))), 80)
+
+# Print the trees (including the node-ids)
+print(f"{at}\n")
+print(at[0])
+print(at[1])
+```
+
+```
+AddTree with 2 trees and base_scores [0]
+
+Node(id=0, split=[F0 < 2], sz=7, left=1, right=2)
+├─ Node(id=1, split=[F0 < 1], sz=3, left=3, right=4)
+│  ├─ Leaf(id=3, sz=1, value=[3])
+│  └─ Leaf(id=4, sz=1, value=[4])
+├─ Node(id=2, split=[F0 < 3], sz=3, left=5, right=6)
+│  ├─ Leaf(id=5, sz=1, value=[5])
+│  └─ Leaf(id=6, sz=1, value=[6])
+
+Node(id=0, split=[F0 < 3], sz=9, left=1, right=2)
+├─ Node(id=1, split=[F1 < 5], sz=3, left=3, right=4)
+│  ├─ Leaf(id=3, sz=1, value=[30])
+│  └─ Leaf(id=4, sz=1, value=[40])
+├─ Node(id=2, split=[F1 < 0], sz=5, left=5, right=6)
+│  ├─ Leaf(id=5, sz=1, value=[50])
+│  ├─ Node(id=6, split=[F2 < 0.5], sz=3, left=7, right=8)
+│  │  ├─ Leaf(id=7, sz=1, value=[70])
+│  │  └─ Leaf(id=8, sz=1, value=[80])
+
+```
+
+### Finding the maximum
+
+```python
+# What is the maximum of the ensemble?
+config = Config(HeuristicType.MAX_OUTPUT)
+s = config.get_search(at)
+
+s.steps(100)
+
+print("Global maximum")
+if s.num_solutions() > 0:
+    sol = s.get_solution(0)
+    print("- current best solution:", sol.output, "->", "optimal" if s.is_optimal() else "suboptimal", "solution")
+    print("- feature value ranges", sol.box())
+    sol_nodes = s.get_solution_nodes(0)
+    print(
+        "  which lead to leaf nodes",
+        sol_nodes,
+        "with leaf values",
+        [at[i].get_leaf_value(n, 0) for i, n in enumerate(sol_nodes)],
+    )
+```
+
+```
+Global maximum
+- current best solution: 86.0 -> optimal solution
+- feature value ranges {0: Interval(>=3), 1: Interval(>=0), 2: Interval(>=0.5)}
+  which lead to leaf nodes [6, 8] with leaf values [6.0, 80.0]
+```
+
+`s.get_solution(i)` returns the solutions found so far, best first.
+`sol.box()` gives the intervals of the features for which the trees reach
+the leaves `s.get_solution_nodes(i)`: every input in the box has output
+`sol.output`. A feature missing from the box does not change the output.
+`s.is_optimal()` tells whether the best solution is the optimum.
+
+### Constraining the inputs
+
+A prune box restricts the search to the inputs inside it: a list of
+`(feat_id, Interval)` pairs, sorted by feature id. Robustness checks use
+the same mechanism, with a box around the example.
+
+```python
+# If feature0 is between 3 and 5, what is the minimum possible output?
+prune_box = [(0, Interval(3, 5))]  # (feat_id, domain) list, sorted by feat_id
+
+config = Config(HeuristicType.MIN_OUTPUT)
+s = config.get_search(at, prune_box)
+
+s.steps(100)
+
+print("Minimum with feature0 in [3, 5]")
+if s.num_solutions() > 0:
+    sol = s.get_solution(0)
+    print("- current best solution:", sol.output, "->", "optimal" if s.is_optimal() else "suboptimal", "solution")
+    print("- feature value ranges", sol.box())
+    sol_nodes = s.get_solution_nodes(0)
+    print(
+        "  which lead to leaf nodes",
+        sol_nodes,
+        "with leaf values",
+        [at[i].get_leaf_value(n, 0) for i, n in enumerate(sol_nodes)],
+    )
+```
+
+```
+Minimum with feature0 in [3, 5]
+- current best solution: 56.0 -> optimal solution
+- feature value ranges {0: Interval(3,5), 1: Interval(<0)}
+  which lead to leaf nodes [6, 5] with leaf values [6.0, 50.0]
+```
+
+### Choosing a heuristic
+
+- `MAX_OUTPUT` / `MIN_OUTPUT`: the basic heuristic. It recomputes the bound
+  of every tree for every state.
+- `MAX_INCREMENTAL_OUTPUT` / `MIN_INCREMENTAL_OUTPUT`: the same bounds,
+  computed from the parent state for only the trees that changed. Faster,
+  and needed for `Config.partial_expansion`. Ties between states may be
+  broken in another order than with `MAX_OUTPUT` / `MIN_OUTPUT`; the
+  optimum is the same.
+- `MULTI_MAX_MAX_OUTPUT_DIFF`: for a multiclass ensemble, the largest
+  margin `max_x f_0(x) - max_{c >= 1} f_c(x)`. Queries that decompose per
+  class, such as `max_x f_0(x) - min_{c >= 1} f_c(x)`, run one ordinary
+  search per class with `veritas.contrast_searches`.
+
+### Derived features
+
+A derived feature is a feature defined as the output of another ensemble:
+`DerivedFeature(E, feat_id)` makes feature `feat_id` equal to `E(x)`. The
+main ensemble may split on it, and the prune box may constrain it, which
+restricts the search to the inputs for which `E(x)` lies in that interval.
+
+```python
+# A derived feature: feature 3 is the output of another ensemble E. What is
+# the maximum of `at` for the inputs with E(x) >= 0.5?
+E = AddTree(1, AddTreeType.REGR)
+t = E.add_tree()
+t.split(t.root(), 0, 3)  # E(x) = 1 if feature0 < 3, else 0
+t.set_leaf_value(t.left(t.root()), 1)
+t.set_leaf_value(t.right(t.root()), 0)
+
+prune_box = [(3, Interval.from_lo(0.5))]  # E(x) >= 0.5
+config = Config(HeuristicType.MAX_INCREMENTAL_OUTPUT)
+s = config.get_search(at, prune_box, derived_features=[DerivedFeature(E, 3)])
+s.steps(100)
+
+sol = s.get_solution(0)
+print("Maximum with E(x) >= 0.5:", sol.output, "optimal:", s.is_optimal())
+print("- feature value ranges", sol.box())
+```
+
+```
+Maximum with E(x) >= 0.5: 45.0 optimal: True
+- feature value ranges {0: Interval(2,3), 1: Interval(>=5), 3: Interval(>=0.5)}
 ```
 
 ## Cite Veritas
