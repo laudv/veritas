@@ -43,7 +43,7 @@ class BoxWorkspace {
     FlatBoxFp parent_;
     FlatBoxFp child_; // equal to parent_ except at the features in changes_
     std::vector<Refinement> changes_;
-    std::vector<LeafConstraint> propagated_;
+    std::vector<LeafConstraint> propagated_; // buffer for propagate
 
 public:
     /**
@@ -87,8 +87,7 @@ public:
      * Intersect the child's engineered-feature intervals with the bounds of
      * the feature ensembles, after `apply(cbegin, cend)` (see
      * FeatureEnsembles::propagate). The intervals that changed are recorded
-     * in `changes()` and in `propagated()`. False if an interval became
-     * empty.
+     * in `changes()`. False if an interval became empty.
      */
     bool propagate(FeatureEnsembles& fes, const LeafConstraint *cbegin,
                    const LeafConstraint *cend) {
@@ -101,12 +100,6 @@ public:
             changes_.push_back({c.feat_id, parent_[c.feat_id],
                                 child_[c.feat_id]});
         return feasible;
-    }
-
-    /** The engineered-feature intervals that the last `propagate` changed,
-     * as constraints. Valid until the next `propagate`. */
-    const std::vector<LeafConstraint>& propagated() const {
-        return propagated_;
     }
 
     /** Undo `apply` and `propagate`: the child equals the parent again. */

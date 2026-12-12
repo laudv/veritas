@@ -330,8 +330,27 @@ private:
         SearchImpl& search;
 
         /**
-         * The parent's box refined by the constraints [cbegin, cend), in
-         * `boxbuf_`: valid until the next make_box call. push stores it.
+         * The parent's box refined by the child's refinements `changes`
+         * (see BoxWorkspace::changes), in `boxbuf_`: valid until the next
+         * make_box call. push stores it.
+         */
+        BoxRefFp make_box(const State& parent,
+                          const std::vector<Refinement>& changes) {
+            auto& boxbuf = search.boxbuf_;
+            boxbuf.clear();
+            std::copy(parent.box.begin(), parent.box.end(),
+                      std::back_inserter(boxbuf));
+
+            BoxFp box{boxbuf};
+            for (const Refinement& r : changes)
+                box.refine_box(r.feat_id, r.to);
+
+            return BoxRefFp(boxbuf.begin(), boxbuf.end());
+        }
+
+        /**
+         * The parent's box refined by the constraints [cbegin, cend), see
+         * make_box above. Used by expand_from_box.
          */
         BoxRefFp make_box(const State& parent, const LeafConstraint *cbegin,
                           const LeafConstraint *cend) {

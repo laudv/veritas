@@ -746,22 +746,18 @@ struct PointerOutputHeuristic {
      *   update_child); `payload()` returns them.
      * - `touched` is all zeros and `touched_trees` is empty between
      *   update_child calls: they mark the trees to advance for one child.
-     * - `constraints` holds the box constraints of the last child whose
-     *   propagation changed an interval: its leaf's constraints plus
-     *   `box_.propagated()`.
      */
     struct Scratch {
         std::vector<PtrT> ptrs; // one per tree
         std::vector<uint8_t> touched; // one per tree
         std::vector<uint32_t> touched_trees;
-        std::vector<LeafConstraint> constraints;
     } scratch_;
 
     /**
      * The flat boxes of the state last passed to expand (the parent), with
      * at least one interval for every feature that a main tree splits on or
      * that an FE ensemble reads or defines, and of the child being scored:
-     * update_child refines the child, and restores it to the parent.
+     * update_child refines the child, and push_child restores it.
      */
     BoxWorkspace box_;
 
@@ -1113,7 +1109,10 @@ struct PointerOutputHeuristic {
 
     /**
      * Score the child of `parent` refined by the constraints [cbegin, cend)
-     * with update_child, and pass it to the sink.
+     * with update_child, and pass it to the sink. The child's box is the
+     * parent's box refined by the child's refinements (box_.changes()),
+     * which include the engineered-feature intervals that propagation
+     * changed.
      */
     template <typename Sink>
     void push_child(FeatureEnsembles& fes, const State& parent, int tree,
@@ -1123,18 +1122,12 @@ struct PointerOutputHeuristic {
         ChildStatus status = update_child(fes, parent, tree, leaf, cbegin,
                                           cend, child);
         if (status == ChildStatus::INFEASIBLE) {
+            box_.restore();
             sink.infeasible();
             return;
         }
-        if (!box_.propagated().empty()) {
-            scratch_.constraints.assign(cbegin, cend);
-            scratch_.constraints.insert(scratch_.constraints.end(),
-                                        box_.propagated().begin(),
-                                        box_.propagated().end());
-            cbegin = scratch_.constraints.data();
-            cend = cbegin + scratch_.constraints.size();
-        }
-        child.box = sink.make_box(parent, cbegin, cend);
+        child.box = sink.make_box(parent, box_.changes());
+        box_.restore();
         sink.push(std::move(child), status == ChildStatus::OK);
     }
 
@@ -1203,8 +1196,7 @@ struct PointerOutputHeuristic {
      * (index into values_) of main tree `tree` == parent.next_tree, which
      * resolves to the leaf directly, or the root-to-leaf path of a leaf of
      * an FE tree (`tree` == -1). Only the touched main trees are advanced.
-     * With FE ensembles, box_.propagated() is the engineered-feature
-     * intervals that changed; the child's box must include them.
+     * Leaves box_'s child refined: the caller restores it (push_child).
      */
     ChildStatus update_child(FeatureEnsembles& fes, const State& parent,
                              int tree, size_t leaf,
@@ -1226,7 +1218,6 @@ struct PointerOutputHeuristic {
             finalize_state(fes, box_.child(), state);
         else
             state.hscore = Limits<FloatT>::max;
-        box_.restore();
         return status;
     }
 
