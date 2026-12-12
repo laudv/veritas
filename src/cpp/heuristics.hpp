@@ -54,9 +54,10 @@
  * or `sink.make_box` and `sink.push`. The Sink is SearchImpl::ChildSink
  * (fp_search.cpp):
  *
- * - `BoxRefFp sink.make_box(parent, cbegin, cend)` returns the parent's box
- *   refined by the LeafConstraints [cbegin, cend), in a scratch buffer that
- *   is valid until the next make_box call.
+ * - `BoxRefFp sink.make_box(parent, ivals)` returns the parent's box
+ *   intersected with each interval pair of `ivals` (or with each `to` of a
+ *   span of Refinements, see BoxWorkspace::changes), in a scratch buffer
+ *   that is valid until the next make_box call.
  * - `sink.push(std::move(child), success)` pushes a scored child, whose box
  *   was made by the last make_box call, to open. `success` is the result of
  *   scoring the child: false drops it (counted in
@@ -99,6 +100,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -235,7 +237,7 @@ inline int fe_next_tree(FeatureEnsembles& fes, size_t num_main_trees,
 
 /** Append the splits on the root-to-leaf path of `leaf_id` to `path`. */
 inline void append_root_path(const TreeFp& t, NodeId leaf_id,
-                             std::vector<LeafConstraint>& path) {
+                             std::vector<IntervalPairFp>& path) {
     for (NodeId n = leaf_id; !t.is_root(n);) {
         bool is_left = t.is_left_child(n);
         n = t.parent(n);
@@ -249,18 +251,18 @@ inline void append_root_path(const TreeFp& t, NodeId leaf_id,
 /** Buffers of expand_from_box, reused across expansions. */
 struct ExpandFromBoxScratch {
     LeafIter<TreeFp> iter;
-    std::vector<LeafConstraint> path;
+    std::vector<IntervalPairFp> path;
     // Only with FE ensembles: the parent's flatbox, and a copy that
     // propagation refines for one child and that is then restored.
     FlatBoxFp parent_flatbox;
     FlatBoxFp child_flatbox;
-    std::vector<LeafConstraint> extra;
+    std::vector<IntervalPairFp> extra;
 };
 
 /**
  * The expansion of a heuristic that scores a state from its box alone, with
  * `h.update_scores(at, fes, prune_box, state)`. The children are generated in
- * LeafIter order, and their constraints are the splits on the leaf's
+ * LeafIter order, and their boxes are refined by the splits on the leaf's
  * root-to-leaf path, plus the engineered-feature intervals that changed
  * (see FeatureEnsembles::propagate).
  */
@@ -287,15 +289,14 @@ void expand_from_box(H& h, ExpandFromBoxScratch& s, FeatureEnsembles& fes,
 
         if (!fes.empty()) {
             // Propagation only reads the features below nf.
-            for (const LeafConstraint& c : s.path)
-                if (static_cast<size_t>(c.feat_id) < nf)
-                    s.child_flatbox[c.feat_id]
-                        = s.child_flatbox[c.feat_id].intersect(c.ival);
-            bool feasible = fes.propagate(
-                s.parent_flatbox, s.child_flatbox, s.path.data(),
-                s.path.data() + s.path.size(), s.extra);
-            auto restore = [&](const std::vector<LeafConstraint>& cs) {
-                for (const LeafConstraint& c : cs)
+            for (const IntervalPairFp& p : s.path)
+                if (static_cast<size_t>(p.feat_id) < nf)
+                    s.child_flatbox[p.feat_id]
+                        = s.child_flatbox[p.feat_id].intersect(p.interval);
+            bool feasible = fes.propagate(s.parent_flatbox, s.child_flatbox,
+                                          s.path, s.extra);
+            auto restore = [&](std::span<const IntervalPairFp> cs) {
+                for (const IntervalPairFp& c : cs)
                     if (static_cast<size_t>(c.feat_id) < nf)
                         s.child_flatbox[c.feat_id]
                             = s.parent_flatbox[c.feat_id];
@@ -310,8 +311,7 @@ void expand_from_box(H& h, ExpandFromBoxScratch& s, FeatureEnsembles& fes,
         }
 
         typename H::State child;
-        child.box = sink.make_box(parent, s.path.data(),
-                                  s.path.data() + s.path.size());
+        child.box = sink.make_box(parent, s.path);
         bool success = h.update_scores(at, fes, prune_box, child);
         sink.push(std::move(child), success);
     }
@@ -724,15 +724,18 @@ struct PointerOutputHeuristic {
 
     struct TreeInfo {
         uint32_t num_leaves;
-        uint32_t leaf_offset; // into values_ and constraint_begin_
+        uint32_t leaf_offset; // into values_ and leaf_box_begin_
         uint32_t node_offset; // into node_leaf_
     };
 
     std::vector<TreeInfo> trees_;
     std::vector<FloatT> values_; // per tree, best leaf first
     std::vector<uint32_t> node_leaf_; // tree i, leaf node n: node_leaf_[node_offset + n] indexes values_
-    std::vector<size_t> constraint_begin_; // leaf i: [constraint_begin_[i], constraint_begin_[i+1])
-    std::vector<LeafConstraint> constraints_;
+    // Leaf i's box: leaf_boxes_[leaf_box_begin_[i], leaf_box_begin_[i+1]),
+    // one interval per feature on its root path, in the order in which the
+    // path meets them from the leaf up (not sorted by feature)
+    std::vector<size_t> leaf_box_begin_;
+    std::vector<IntervalPairFp> leaf_boxes_;
     std::vector<NodeEntry> entries_; // grouped by feature, sorted by rank
     std::vector<size_t> feat_begin_; // feature f: entries_[feat_begin_[f], feat_begin_[f+1])
     std::vector<size_t> rank_offset_begin_; // feature f: rank_offsets_[rank_offset_begin_[f] + rank]
@@ -762,7 +765,7 @@ struct PointerOutputHeuristic {
     BoxWorkspace box_;
 
     bool partial_expansion_ = false; // Config::partial_expansion
-    std::vector<LeafConstraint> fe_path_; // see expand_fe_tree
+    std::vector<IntervalPairFp> fe_path_; // see expand_fe_tree
 
     /** The result of update_child. */
     enum class ChildStatus {
@@ -796,8 +799,8 @@ struct PointerOutputHeuristic {
         trees_.clear();
         values_.clear();
         node_leaf_.clear();
-        constraint_begin_.assign(1, 0);
-        constraints_.clear();
+        leaf_box_begin_.assign(1, 0);
+        leaf_boxes_.clear();
 
         struct RawEntry { FeatId feat_id; NodeEntry e; };
         std::vector<RawEntry> raw;
@@ -841,7 +844,7 @@ struct PointerOutputHeuristic {
                     = static_cast<uint32_t>(values_.size() - 1);
 
                 // The leaf's box, one interval per feature on its root path
-                size_t begin = constraints_.size();
+                size_t begin = leaf_boxes_.size();
                 for (NodeId n = leaf; !t.is_root(n);) {
                     bool is_left = t.is_left_child(n);
                     n = t.parent(n);
@@ -849,15 +852,15 @@ struct PointerOutputHeuristic {
                     auto ivals = s.get_intervals();
                     IntervalFp ival = is_left ? std::get<0>(ivals) : std::get<1>(ivals);
                     auto it = std::find_if(
-                        constraints_.begin() + static_cast<std::ptrdiff_t>(begin),
-                        constraints_.end(),
-                        [&s](const LeafConstraint& c) { return c.feat_id == s.feat_id; });
-                    if (it == constraints_.end())
-                        constraints_.push_back({s.feat_id, ival});
+                        leaf_boxes_.begin() + static_cast<std::ptrdiff_t>(begin),
+                        leaf_boxes_.end(),
+                        [&s](const IntervalPairFp& p) { return p.feat_id == s.feat_id; });
+                    if (it == leaf_boxes_.end())
+                        leaf_boxes_.push_back({s.feat_id, ival});
                     else
-                        it->ival = it->ival.intersect(ival);
+                        it->interval = it->interval.intersect(ival);
                 }
-                constraint_begin_.push_back(constraints_.size());
+                leaf_box_begin_.push_back(leaf_boxes_.size());
             }
         }
 
@@ -929,19 +932,16 @@ struct PointerOutputHeuristic {
     }
 
     bool leaf_overlaps(size_t leaf, const FlatBoxFp& flatbox) const {
-        for (size_t c = constraint_begin_[leaf]; c < constraint_begin_[leaf+1]; ++c) {
-            const LeafConstraint& lc = constraints_[c];
-            if (!box_interval(flatbox, lc.feat_id).overlaps(lc.ival))
+        for (const IntervalPairFp& p : leaf_box(leaf))
+            if (!box_interval(flatbox, p.feat_id).overlaps(p.interval))
                 return false;
-        }
         return true;
     }
 
     bool leaf_contains(size_t leaf, const FlatBoxFp& flatbox) const {
-        for (size_t c = constraint_begin_[leaf]; c < constraint_begin_[leaf+1]; ++c) {
-            const LeafConstraint& lc = constraints_[c];
-            IntervalFp d = box_interval(flatbox, lc.feat_id);
-            if (d.lo < lc.ival.lo || d.hi > lc.ival.hi)
+        for (const IntervalPairFp& p : leaf_box(leaf)) {
+            IntervalFp d = box_interval(flatbox, p.feat_id);
+            if (d.lo < p.interval.lo || d.hi > p.interval.hi)
                 return false;
         }
         return true;
@@ -1024,12 +1024,10 @@ struct PointerOutputHeuristic {
         return finalize_state(fes, leafiter.flatbox, state);
     }
 
-    /** The constraints of leaf `leaf` (index into values_), see LeafConstraint. */
-    const LeafConstraint *constraints_begin(size_t leaf) const {
-        return constraints_.data() + constraint_begin_[leaf];
-    }
-    const LeafConstraint *constraints_end(size_t leaf) const {
-        return constraints_.data() + constraint_begin_[leaf+1];
+    /** The box of leaf `leaf` (index into values_), see leaf_boxes_. */
+    std::span<const IntervalPairFp> leaf_box(size_t leaf) const {
+        return {leaf_boxes_.data() + leaf_box_begin_[leaf],
+                leaf_boxes_.data() + leaf_box_begin_[leaf+1]};
     }
 
     /**
@@ -1082,7 +1080,7 @@ struct PointerOutputHeuristic {
             if (sink.ignore(other_bound + values_[leaf]))
                 continue;
             push_child(fes, parent, static_cast<int>(tree), leaf,
-                       constraints_begin(leaf), constraints_end(leaf), sink);
+                       leaf_box(leaf), sink);
         }
     }
 
@@ -1102,25 +1100,24 @@ struct PointerOutputHeuristic {
         for (NodeId n = leafiter.next(); n != -1; n = leafiter.next()) {
             fe_path_.clear();
             append_root_path(t, n, fe_path_);
-            push_child(fes, parent, -1, 0, fe_path_.data(),
-                       fe_path_.data() + fe_path_.size(), sink);
+            push_child(fes, parent, -1, 0, fe_path_, sink);
         }
     }
 
     /**
-     * Score the child of `parent` refined by the constraints [cbegin, cend)
-     * with update_child, and pass it to the sink. The child's box is the
+     * Score the child of `parent` refined by `ivals` with update_child, and
+     * pass it to the sink. The child's box is the
      * parent's box refined by the child's refinements (box_.changes()),
      * which include the engineered-feature intervals that propagation
      * changed.
      */
     template <typename Sink>
     void push_child(FeatureEnsembles& fes, const State& parent, int tree,
-                    size_t leaf, const LeafConstraint *cbegin,
-                    const LeafConstraint *cend, Sink& sink) {
+                    size_t leaf, std::span<const IntervalPairFp> ivals,
+                    Sink& sink) {
         State child;
-        ChildStatus status = update_child(fes, parent, tree, leaf, cbegin,
-                                          cend, child);
+        ChildStatus status = update_child(fes, parent, tree, leaf, ivals,
+                                          child);
         if (status == ChildStatus::INFEASIBLE) {
             box_.restore();
             sink.infeasible();
@@ -1176,7 +1173,7 @@ struct PointerOutputHeuristic {
             if (sink.ignore(other_bound + vk))
                 return;
             push_child(fes, parent, static_cast<int>(tree), leaf,
-                       constraints_begin(leaf), constraints_end(leaf), sink);
+                       leaf_box(leaf), sink);
         }
 
         if (k == info.num_leaves) // no leaf left: the parent is done
@@ -1191,21 +1188,21 @@ struct PointerOutputHeuristic {
     }
 
     /**
-     * Scores of the child of `parent` whose box is the parent's box refined
-     * by the constraints [cbegin, cend): the constraints of leaf `leaf`
-     * (index into values_) of main tree `tree` == parent.next_tree, which
-     * resolves to the leaf directly, or the root-to-leaf path of a leaf of
-     * an FE tree (`tree` == -1). Only the touched main trees are advanced.
+     * Scores of the child of `parent` whose box is the parent's box
+     * intersected with `ivals`: the box of leaf `leaf` (index into values_)
+     * of main tree `tree` == parent.next_tree, which resolves to the leaf
+     * directly, or the root-to-leaf path of a leaf of an FE tree
+     * (`tree` == -1). Only the touched main trees are advanced.
      * Leaves box_'s child refined: the caller restores it (push_child).
      */
     ChildStatus update_child(FeatureEnsembles& fes, const State& parent,
                              int tree, size_t leaf,
-                             const LeafConstraint *cbegin,
-                             const LeafConstraint *cend, State& state) {
+                             std::span<const IntervalPairFp> ivals,
+                             State& state) {
         resolve_split_tree(parent, tree, leaf, state);
-        box_.apply(cbegin, cend);
+        box_.apply(ivals);
         ChildStatus status = ChildStatus::OK;
-        if (!box_.propagate(fes, cbegin, cend)) {
+        if (!box_.propagate(fes, ivals)) {
             status = ChildStatus::INFEASIBLE;
         } else {
             touch_changes();

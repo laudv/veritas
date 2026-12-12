@@ -27,6 +27,7 @@
 #include "box.hpp"
 #include "feature_ensembles.hpp"
 
+#include <span>
 #include <vector>
 
 namespace veritas {
@@ -43,7 +44,7 @@ class BoxWorkspace {
     FlatBoxFp parent_;
     FlatBoxFp child_; // equal to parent_ except at the features in changes_
     std::vector<Refinement> changes_;
-    std::vector<LeafConstraint> propagated_; // buffer for propagate
+    std::vector<IntervalPairFp> propagated_; // buffer for propagate
 
 public:
     /**
@@ -64,39 +65,39 @@ public:
 
     /**
      * The refinements of the child since the last restore, in the order in
-     * which they were made: one per constraint of `apply` that narrowed the
+     * which they were made: one per interval of `apply` that narrowed the
      * child's interval (a feature can appear more than once, with `to` the
-     * interval after that constraint), then one per interval that
-     * `propagate` changed. `from` is always the parent's interval.
+     * interval after that one), then one per interval that `propagate`
+     * changed. `from` is always the parent's interval. Valid until the next
+     * apply, propagate or restore.
      */
-    const std::vector<Refinement>& changes() const { return changes_; }
+    std::span<const Refinement> changes() const { return changes_; }
 
-    /** Refine the child by the constraints [cbegin, cend). */
-    void apply(const LeafConstraint *cbegin, const LeafConstraint *cend) {
-        for (const LeafConstraint *c = cbegin; c != cend; ++c) {
-            IntervalFp& d = child_[c->feat_id];
-            IntervalFp refined = d.intersect(c->ival);
+    /** Intersect the child with each of `ivals`, in order. */
+    void apply(std::span<const IntervalPairFp> ivals) {
+        for (const IntervalPairFp& p : ivals) {
+            IntervalFp& d = child_[p.feat_id];
+            IntervalFp refined = d.intersect(p.interval);
             if (refined == d)
                 continue;
             d = refined;
-            changes_.push_back({c->feat_id, parent_[c->feat_id], d});
+            changes_.push_back({p.feat_id, parent_[p.feat_id], d});
         }
     }
 
     /**
      * Intersect the child's engineered-feature intervals with the bounds of
-     * the feature ensembles, after `apply(cbegin, cend)` (see
+     * the feature ensembles, after `apply(ivals)` (see
      * FeatureEnsembles::propagate). The intervals that changed are recorded
      * in `changes()`. False if an interval became empty.
      */
-    bool propagate(FeatureEnsembles& fes, const LeafConstraint *cbegin,
-                   const LeafConstraint *cend) {
+    bool propagate(FeatureEnsembles& fes,
+                   std::span<const IntervalPairFp> ivals) {
         propagated_.clear();
         if (fes.empty())
             return true;
-        bool feasible = fes.propagate(parent_, child_, cbegin, cend,
-                                      propagated_);
-        for (const LeafConstraint& c : propagated_)
+        bool feasible = fes.propagate(parent_, child_, ivals, propagated_);
+        for (const IntervalPairFp& c : propagated_)
             changes_.push_back({c.feat_id, parent_[c.feat_id],
                                 child_[c.feat_id]});
         return feasible;

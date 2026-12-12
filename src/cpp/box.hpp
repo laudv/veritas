@@ -25,10 +25,10 @@ struct GIntervalPair { // generic interval pair
 
     GIntervalPair(FeatId f, GInterval<T> i) : feat_id{f}, interval{i} {}
 
-    bool operator==(const GIntervalPair& o) {
+    bool operator==(const GIntervalPair& o) const {
         return o.feat_id == feat_id && o.interval == interval;
     }
-    bool operator!=(const GIntervalPair& o) { return !(*this == o); }
+    bool operator!=(const GIntervalPair& o) const { return !(*this == o); }
 };
 
 using IntervalPair = GIntervalPair<FloatT>;
@@ -39,12 +39,6 @@ using GFlatBox = std::vector<GInterval<T>>; // generic flatbox
 
 using FlatBox = GFlatBox<FloatT>;
 using FlatBoxFp = GFlatBox<FpT>;
-
-/** One feature constraint of a leaf's box. */
-struct LeafConstraint {
-    FeatId feat_id;
-    GInterval<FpT> ival;
-};
 
 template <typename T> class GBoxRef;
 

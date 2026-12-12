@@ -335,7 +335,7 @@ private:
          * make_box call. push stores it.
          */
         BoxRefFp make_box(const State& parent,
-                          const std::vector<Refinement>& changes) {
+                          std::span<const Refinement> changes) {
             auto& boxbuf = search.boxbuf_;
             boxbuf.clear();
             std::copy(parent.box.begin(), parent.box.end(),
@@ -349,19 +349,19 @@ private:
         }
 
         /**
-         * The parent's box refined by the constraints [cbegin, cend), see
-         * make_box above. Used by expand_from_box.
+         * The parent's box intersected with each of `ivals`, see make_box
+         * above. Used by expand_from_box.
          */
-        BoxRefFp make_box(const State& parent, const LeafConstraint *cbegin,
-                          const LeafConstraint *cend) {
+        BoxRefFp make_box(const State& parent,
+                          std::span<const IntervalPairFp> ivals) {
             auto& boxbuf = search.boxbuf_;
             boxbuf.clear();
             std::copy(parent.box.begin(), parent.box.end(),
                       std::back_inserter(boxbuf));
 
             BoxFp box{boxbuf};
-            for (const LeafConstraint *c = cbegin; c != cend; ++c)
-                box.refine_box(c->feat_id, c->ival);
+            for (const IntervalPairFp& p : ivals)
+                box.refine_box(p.feat_id, p.interval);
 
             return BoxRefFp(boxbuf.begin(), boxbuf.end());
         }

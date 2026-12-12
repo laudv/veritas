@@ -46,6 +46,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <utility>
+#include <span>
 #include <vector>
 
 namespace veritas {
@@ -169,24 +170,24 @@ public:
 
     /**
      * Intersect the e_i intervals of `child` with the bounds of the FE
-     * ensembles. `child` is `parent` refined by the constraints
-     * [cbegin, cend); `parent` was propagated. Only the ensembles that read
+     * ensembles. `child` is `parent` intersected with `ivals`; `parent` was
+     * propagated. Only the ensembles that read
      * a feature that changed are recomputed, in topological order: for the
      * others, the parent's interval of e_i already lies inside the bound.
-     * Appends one constraint to `extra` (cleared first) per e_i interval
+     * Appends one interval pair to `extra` (cleared first) per e_i interval
      * that changed. False if an interval became empty: then `child` is only
      * partly refined, and `extra` lists the intervals that changed.
      */
     bool propagate(const FlatBoxFp& parent, FlatBoxFp& child,
-                   const LeafConstraint *cbegin, const LeafConstraint *cend,
-                   std::vector<LeafConstraint>& extra) {
+                   std::span<const IntervalPairFp> ivals,
+                   std::vector<IntervalPairFp>& extra) {
         extra.clear();
         check_size(parent);
         check_size(child);
-        for (const LeafConstraint *c = cbegin; c != cend; ++c) {
-            size_t f = static_cast<size_t>(c->feat_id);
+        for (const IntervalPairFp& p : ivals) {
+            size_t f = static_cast<size_t>(p.feat_id);
             if (f < num_features_ && child[f] != parent[f])
-                mark_dirty(c->feat_id);
+                mark_dirty(p.feat_id);
         }
         bool feasible = true;
         if (!dirty_list_.empty()) {
@@ -207,7 +208,7 @@ public:
      * interval became empty. */
     bool propagate_all(FlatBoxFp& box) {
         check_size(box);
-        std::vector<LeafConstraint> changed; // not needed by the caller
+        std::vector<IntervalPairFp> changed; // not needed by the caller
         bool feasible = true;
         for (const Ensemble& e : ens_) {
             if (!refine(e, box, changed)) {
@@ -333,7 +334,7 @@ private:
      * changed, mark the feature dirty and append it to `extra`. False if the
      * interval became empty; `box` is then unchanged. */
     bool refine(const Ensemble& e, FlatBoxFp& box,
-                std::vector<LeafConstraint>& extra) {
+                std::vector<IntervalPairFp>& extra) {
         Bound b = bound(e, box);
         IntervalFp r = ranks(e, b.lo, b.hi);
         IntervalFp& d = box[e.feat_id];
