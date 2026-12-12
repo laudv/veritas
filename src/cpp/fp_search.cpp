@@ -76,6 +76,26 @@ private:
     using FocalIsWorseT = typename Heuristic::FocalIsWorseT;
     using Payload = typename heuristic_payload<Heuristic>::type;
     static constexpr bool HAS_PAYLOAD = !std::is_void_v<Payload>;
+    struct ChildSink;
+
+public:
+    // The optional heuristic members that expand_ uses, see heuristics.hpp
+    // (checked for the pointer heuristics below visit_heuristic)
+    static constexpr bool HAS_CHILD_BOUND = requires(
+            const Heuristic& h, const State& s, SplitLeaf l) {
+        h.child_bound(s, l);
+    };
+    static constexpr bool HAS_LEAF_BOX = requires(
+            const Heuristic& h, SplitLeaf l) {
+        h.leaf_box(l);
+    };
+    static constexpr bool HAS_EXPAND_PARTIAL = requires(
+            Heuristic& h, const State& s, const BoxWorkspace& b,
+            ChildSink& sink) {
+        h.expand_partial(s, b, sink);
+    };
+
+private:
 
     // The heuristic's per-state data, stored next to the boxes in `store_`
     // and under the same `config.max_memory` budget. Empty and never used if
@@ -93,9 +113,9 @@ private:
     BoxFp::BufT boxbuf_; // buffer to construct box of new state
 
     // The expansion of one state, see expand_
-    LeafIter<TreeFp> expand_iter_; // builds the parent's flat box, iterates the leaves of an FE tree
+    LeafIter<TreeFp> expand_iter_; // builds the parent's flat box, iterates the leaves of the split tree
     BoxWorkspace box_; // the parent's and the child's flat box
-    std::vector<IntervalPairFp> path_; // the root path of a leaf of an FE tree
+    std::vector<IntervalPairFp> path_; // the root path of a leaf
     size_t num_box_features_; // box_ has an interval for every feature of the main trees and the FE ensembles
 
     bool is_oom_;
@@ -337,23 +357,67 @@ private:
     }
 
     /**
-     * Generate the children of `parent` (see heuristics.hpp): load the
-     * parent's flat box into box_, then expand on the parent's next_tree,
-     * a main tree (the heuristic) or an FE tree (expand_derived_).
+     * Generate the children of `parent` (see "Expansion" in heuristics.hpp):
+     * one child per leaf of the split tree `parent.next_tree` that overlaps
+     * the parent's flat box, in LeafIter order. A leaf of a main tree
+     * resolves that tree (SplitLeaf::tree); a leaf of an FE tree resolves
+     * none. The child's box is the parent's box refined by the leaf's box
+     * if the heuristic has it precomputed (leaf_box, main trees only), and
+     * by the leaf's root path otherwise.
+     *
+     * Early cutoff: for a main tree, a heuristic with child_bound bounds a
+     * child's open score before it is scored; a child whose bound would be
+     * ignored is skipped. FE leaf values are not bounds on the output, so
+     * FE trees have no cutoff.
+     *
+     * With Config::partial_expansion, a heuristic with expand_partial
+     * expands main trees instead.
+     *
+     * Iterating the leaves that overlap the box with a LeafIter visits only
+     * the subtrees that overlap it, and gives every heuristic the same
+     * child order: open breaks ties by insertion order, so heuristics with
+     * the same bounds search identically (see compare_lockstep in
+     * test_search.cpp).
      */
     void expand_(const State& parent) {
         expand_iter_.clear(); // the sink may have thrown BlockStoreOOM mid-iteration
         load_box_(parent);
-
         ChildSink sink{*this};
-        if (static_cast<size_t>(parent.next_tree) < atfp_.size())
-            heuristic->expand(atfp_, fes_, parent, box_, sink);
-        else
-            expand_derived_(parent, sink);
+
+        size_t split = static_cast<size_t>(parent.next_tree);
+        bool is_main = split < atfp_.size();
+        if constexpr (HAS_EXPAND_PARTIAL) {
+            if (is_main && config.partial_expansion) {
+                heuristic->expand_partial(parent, box_, sink);
+                return;
+            }
+        }
+
+        const TreeFp& t = is_main ? atfp_[split]
+                                  : fes_.tree(split - atfp_.size());
+        int tree = is_main ? parent.next_tree : -1;
+        expand_iter_.setup_tree(t);
+        for (NodeId n = expand_iter_.next(); n != -1; n = expand_iter_.next()) {
+            SplitLeaf leaf{tree, n};
+            if constexpr (HAS_CHILD_BOUND) {
+                if (is_main && sink.ignore(heuristic->child_bound(parent, leaf)))
+                    continue;
+            }
+            if constexpr (HAS_LEAF_BOX) {
+                if (is_main) {
+                    sink.child(parent, leaf, heuristic->leaf_box(leaf));
+                    continue;
+                }
+            }
+            path_.clear();
+            append_root_path(t, n, path_);
+            sink.child(parent, leaf, path_);
+        }
     }
 
     /**
-     * The search's side of Heuristic::expand (see heuristics.hpp).
+     * Generates the children of a state, for expand_ and a heuristic's
+     * expand_partial (see heuristics.hpp).
      */
     struct ChildSink {
         SearchImpl& search;
@@ -412,24 +476,6 @@ private:
             return true;
         }
     };
-
-    /**
-     * Expand `parent` on the FE tree `parent.next_tree`: one child per leaf
-     * of the FE tree that overlaps the parent's box, in LeafIter order,
-     * refined by the leaf's root path. No main tree is resolved. FE leaf
-     * values are not bounds on the output, so there is no early cutoff and
-     * no partial expansion.
-     */
-    void expand_derived_(const State& parent, ChildSink& sink) {
-        const TreeFp& t = fes_.tree(
-                static_cast<size_t>(parent.next_tree) - atfp_.size());
-        expand_iter_.setup_tree(t);
-        for (NodeId n = expand_iter_.next(); n != -1; n = expand_iter_.next()) {
-            path_.clear();
-            append_root_path(t, n, path_);
-            sink.child(parent, SplitLeaf{-1, n}, path_);
-        }
-    }
 
     /**
      * Store the box of a kept child, the parent's box refined by
@@ -724,6 +770,21 @@ static auto visit_heuristic(HeuristicType h, F&& f, const AddTree *at = nullptr)
     }
     throw std::runtime_error("invalid HeuristicType");
 }
+
+/*
+ * The pointer heuristics provide every optional heuristic member (see
+ * heuristics.hpp). A member whose name or signature no longer matches the
+ * engine's requires check silently drops out of the expansion: the results
+ * stay the same, only the search gets slower. These asserts make that a
+ * compile error.
+ */
+template <typename H>
+constexpr bool uses_all_optional_members = SearchImpl<H>::HAS_CHILD_BOUND
+    && SearchImpl<H>::HAS_LEAF_BOX && SearchImpl<H>::HAS_EXPAND_PARTIAL;
+static_assert(uses_all_optional_members<MaxPointerOutputHeuristic<uint8_t>>);
+static_assert(uses_all_optional_members<MaxPointerOutputHeuristic<uint16_t>>);
+static_assert(uses_all_optional_members<MinPointerOutputHeuristic<uint8_t>>);
+static_assert(uses_all_optional_members<MinPointerOutputHeuristic<uint16_t>>);
 
 } // anonymous namespace
 
