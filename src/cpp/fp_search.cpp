@@ -11,8 +11,9 @@
  *
  *     pop_from_focal_          best focal score in the focal band of open
  *     load_box_                its flat box (prune box ∩ box) → box_
- *     split_tree_              next_tree, or an FE tree if all main trees
- *                              are resolved and the box is not realizable
+ *     split_tree_              the heuristic's split_tree, or an FE tree if
+ *                              all main trees are resolved and the box is
+ *                              not realizable
  *     -1?                      solution: push_solution_
  *     otherwise expand_:
  *       for each leaf of the split tree that overlaps the box (LeafIter),
@@ -21,7 +22,7 @@
  *         ChildSink::child:
  *           box_.apply         the leaf's box or root path
  *           fes_.propagate     FE bounds; empty → num_fe_infeasible
- *           score_child        the heuristic: scores and next_tree
+ *           score_child        the heuristic: scores
  *           keep_state_        valid, scored, not ignored
  *           store_child_       box (from box_.changes()), payload → open
  *           box_.restore
@@ -158,9 +159,9 @@ public:
         h.leaf_box(l);
     };
     static constexpr bool HAS_EXPAND_PARTIAL = requires(
-            Heuristic& h, const State& s, const BoxWorkspace& b,
+            Heuristic& h, const State& s, int split, const BoxWorkspace& b,
             ChildSink& sink) {
-        h.expand_partial(s, b, sink);
+        h.expand_partial(s, split, b, sink);
     };
 
 private:
@@ -432,14 +433,15 @@ private:
 
     /**
      * The tree to split the popped `state` on, its box loaded in box_: the
-     * heuristic's `next_tree`, or, if all main trees are resolved
-     * (`next_tree` == -1) and the box is not realizable, the FE tree that
+     * heuristic's split_tree, or, if all main trees are resolved (-1) and
+     * the box is not realizable, the FE tree that
      * FeatureEnsembles::branch_tree picks, numbered `at.size() + g`. -1: the
      * state is a solution (see "Split tree" in heuristics.hpp).
      */
     int split_tree_(const State& state) {
-        if (state.next_tree != -1 || fes_.empty())
-            return state.next_tree;
+        int split = heuristic->split_tree(state);
+        if (split != -1 || fes_.empty())
+            return split;
         int g = fes_.branch_tree(box_.parent());
         return g < 0 ? -1 : static_cast<int>(atfp_.size()) + g;
     }
@@ -475,7 +477,7 @@ private:
         bool is_main = s < atfp_.size();
         if constexpr (HAS_EXPAND_PARTIAL) {
             if (is_main && config.partial_expansion) {
-                heuristic->expand_partial(parent, box_, sink);
+                heuristic->expand_partial(parent, split, box_, sink);
                 return;
             }
         }

@@ -93,7 +93,7 @@ struct Config {
 
     /**
      * [MAX/MIN_POINTER_OUTPUT only] Partial expansion: expand a state into
-     * the children of only the best leaves of its `next_tree`, and put the
+     * the children of only the best leaves of its split tree, and put the
      * state back on open for the remaining leaves (see
      * PointerOutputHeuristic::expand_partial). Children that are never
      * popped are never generated, at the cost of expanding a state more

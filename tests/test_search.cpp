@@ -557,9 +557,20 @@ static bool close(FloatT a, FloatT b, FloatT tol) {
 
 /**
  * PointerOutputHeuristic computes the same bounds as BasicOutputHeuristic, so
- * the searches must visit the same states in the same order: compare the
- * bounds after every step. The pointer heuristic sums gscore in a different
- * order, hence the tolerance `tol`.
+ * the searches must visit the same states: step them side by side and
+ * compare after every step. The pointer heuristic sums its scores in a
+ * different order (gscore in resolution order, hscore incrementally), hence
+ * the tolerance `tol`.
+ *
+ * States whose bounds are exactly equal in one search can differ in the last
+ * bits in the other, so the two may pop the states of such a tie group in a
+ * different order. The bound of the state popped next (top_of_open) must
+ * match after every step; the counts (solutions, ignored, failed), the best
+ * solution and the stop reason must match whenever neither search is inside
+ * a tie group, that is, when the bound of the next state differs from the
+ * bound of the state just popped: both have then popped the same states.
+ * A search that stops inside a tie group (the solution limit) waits for the
+ * other one.
  *
  * If `ignore_worse_than` is not NaN, both searches ignore the states worse
  * than it, and they must ignore the same states: the pointer heuristic skips
@@ -584,10 +595,16 @@ static int compare_lockstep(const AddTree& at, HeuristicType basic_h,
 
     int result = 1;
     StopReason ra = StopReason::NONE, rb = StopReason::NONE;
-    size_t steps = 0;
-    for (; ra == StopReason::NONE && steps < 20000; ++steps) {
-        ra = basic->step();
-        rb = other->step();
+    size_t steps = 0, num_ties = 0;
+    while ((ra == StopReason::NONE || rb == StopReason::NONE) && steps < 20000) {
+        Bounds a0 = basic->current_bounds();
+        Bounds b0 = other->current_bounds();
+        bool both_running = ra == StopReason::NONE && rb == StopReason::NONE;
+        if (ra == StopReason::NONE)
+            ra = basic->step();
+        if (rb == StopReason::NONE)
+            rb = other->step();
+        ++steps;
         // Sort only one of the two solution lists now and then, so the lazy
         // sorting in SearchImpl is exercised with a partially sorted list.
         if (steps % 7 == 0 && other->num_solutions() > 0)
@@ -596,13 +613,25 @@ static int compare_lockstep(const AddTree& at, HeuristicType basic_h,
         Bounds b = other->current_bounds();
         const Statistics& sa = basic->stats;
         const Statistics& sb = other->stats;
-        if (ra != rb || !close(a.top_of_open, b.top_of_open, tol)
-                || !close(a.atleast, b.atleast, tol)
-                || basic->num_solutions() != other->num_solutions()
-                || sa.num_states_ignored != sb.num_states_ignored
-                || sa.num_update_scores_fails != sb.num_update_scores_fails) {
+
+        bool in_tie = (ra == StopReason::NONE
+                       && close(a.top_of_open, a0.top_of_open, tol))
+            || (rb == StopReason::NONE
+                && close(b.top_of_open, b0.top_of_open, tol));
+        num_ties += in_tie
+            && (basic->num_solutions() != other->num_solutions()
+                || ra != rb || !close(a.atleast, b.atleast, tol));
+        bool same_popped = !both_running
+            || close(a0.top_of_open, b0.top_of_open, tol);
+        bool same_counts = in_tie || (ra == rb
+            && close(a.atleast, b.atleast, tol)
+            && basic->num_solutions() == other->num_solutions()
+            && sa.num_states_ignored == sb.num_states_ignored
+            && sa.num_update_scores_fails == sb.num_update_scores_fails);
+        if (!same_popped || !same_counts) {
             std::cout << "  " << label << " DIVERGED at step " << steps
-                << ": top_of_open " << a.top_of_open << " vs " << b.top_of_open
+                << ": popped " << a0.top_of_open << " vs " << b0.top_of_open
+                << ", top_of_open " << a.top_of_open << " vs " << b.top_of_open
                 << ", atleast " << a.atleast << " vs " << b.atleast
                 << ", sols " << basic->num_solutions()
                 << " vs " << other->num_solutions()
@@ -613,6 +642,11 @@ static int compare_lockstep(const AddTree& at, HeuristicType basic_h,
             result = 0;
             break;
         }
+    }
+    if (result && (ra != rb
+            || basic->num_solutions() != other->num_solutions())) {
+        std::cout << "  " << label << " stopped differently" << std::endl;
+        result = 0;
     }
     for (size_t i = 0; result && i < basic->num_solutions(); ++i) {
         FloatT a = basic->get_solution(i).output;
@@ -630,7 +664,8 @@ static int compare_lockstep(const AddTree& at, HeuristicType basic_h,
 
     std::cout << "  " << label << " (eps=" << focal_eps << ", "
         << steps << " steps, " << basic->num_solutions() << " sols, "
-        << other->stats.num_states_ignored << " ignored) lockstep "
+        << other->stats.num_states_ignored << " ignored, "
+        << num_ties << " tie steps) lockstep "
         << result << std::endl;
     return result;
 }

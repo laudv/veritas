@@ -97,7 +97,7 @@ int test_memory_pointer() {
  * A residual state of partial expansion reuses its parent's stored box and
  * payload. Run to completion without a threshold, every state is expanded
  * fully, so partial expansion generates the same children as full
- * expansion (a residual keeps its next_tree): the stores must hold exactly
+ * expansion (a residual keeps its split tree): the stores must hold exactly
  * the same amount of data.
  */
 int test_memory_partial() {

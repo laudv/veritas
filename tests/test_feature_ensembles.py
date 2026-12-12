@@ -242,10 +242,12 @@ class TestFeatureEnsemblesRandom(unittest.TestCase):
 
     def test_lockstep(self):
         """Basic and Pointer compute the same bounds, so with FE ensembles
-        too they must expand the same states in the same order: compare
-        them after every step, with best-first and focal search, with and
-        without an ignore threshold (Pointer's early cutoff). The chain
-        case splits on FE trees whose root paths constrain a feature twice.
+        too they must expand the same states: compare them after every
+        step, with best-first and focal search, with and without an ignore
+        threshold (Pointer's early cutoff). The chain case splits on FE
+        trees whose root paths constrain a feature twice. States whose
+        bounds tie may be popped in a different order (see check_lockstep
+        and compare_lockstep in test_search.cpp).
 
         A child that Pointer cuts off is never propagated, so it is counted
         as ignored where Basic may count it as FE-infeasible: only the sum
@@ -287,23 +289,41 @@ class TestFeatureEnsemblesRandom(unittest.TestCase):
         # Pointer sums gscore in a different order; atleast is -inf or inf
         # before the first solution.
         close = lambda a, b: a == b or abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
-        rb = rp = StopReason.NONE
+        # The bound of the state popped next must match after every step;
+        # the counts only when neither search is inside a tie group (the
+        # next state's bound differs from the popped one's): Pointer's
+        # bounds differ from Basic's in the last bits, so it may pop tied
+        # states in another order. A search that stops inside a tie group
+        # waits for the other one.
+        NONE = StopReason.NONE
+        rb = rp = NONE
         step = 0
-        while rb == StopReason.NONE and step < 5000:
-            rb, rp = sb.step(), sp.step()
+        while (rb == NONE or rp == NONE) and step < 5000:
+            b0, p0 = sb.current_bounds(), sp.current_bounds()
+            both_running = rb == NONE and rp == NONE
+            if rb == NONE:
+                rb = sb.step()
+            if rp == NONE:
+                rp = sp.step()
             step += 1
             bb, bp = sb.current_bounds(), sp.current_bounds()
             tb, tp = sb.stats, sp.stats
             state = (f"step {step}: {rb} vs {rp}, top {bb.top_of_open} vs "
                      f"{bp.top_of_open}, sols {sb.num_solutions()} vs {sp.num_solutions()}")
-            self.assertEqual(rb, rp, state)
-            self.assertTrue(close(bb.top_of_open, bp.top_of_open), state)
-            self.assertTrue(close(bb.atleast, bp.atleast), state)
-            self.assertEqual(sb.num_solutions(), sp.num_solutions(), state)
-            self.assertEqual(tb.num_update_scores_fails, tp.num_update_scores_fails, state)
-            self.assertEqual(tb.num_states_ignored + tb.num_fe_infeasible,
-                             tp.num_states_ignored + tp.num_fe_infeasible, state)
+            if both_running:
+                self.assertTrue(close(b0.top_of_open, p0.top_of_open), state)
+            in_tie = ((rb == NONE and close(bb.top_of_open, b0.top_of_open))
+                      or (rp == NONE and close(bp.top_of_open, p0.top_of_open)))
+            if not in_tie:
+                self.assertEqual(rb, rp, state)
+                self.assertTrue(close(bb.atleast, bp.atleast), state)
+                self.assertEqual(sb.num_solutions(), sp.num_solutions(), state)
+                self.assertEqual(tb.num_update_scores_fails, tp.num_update_scores_fails, state)
+                self.assertEqual(tb.num_states_ignored + tb.num_fe_infeasible,
+                                 tp.num_states_ignored + tp.num_fe_infeasible, state)
             self.assertEqual(tb.num_states_cut_off, 0)
+        self.assertEqual(rb, rp)
+        self.assertEqual(sb.num_solutions(), sp.num_solutions())
         self.assertGreater(sb.num_solutions(), 0)
         for i in range(sb.num_solutions()):
             self.assertTrue(close(sb.get_solution(i).output, sp.get_solution(i).output))
