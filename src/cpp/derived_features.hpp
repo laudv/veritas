@@ -1,27 +1,27 @@
 /**
  * \file derived_features.hpp
  *
- * Feature-engineering (FE) ensembles: secondary ensembles whose outputs are
- * features of the main ensemble. FE ensemble E_i defines the engineered
- * feature `e_i = E_i(x)`, the raw sum of its base score and leaf values
- * (AddTree::eval). The main ensemble M may split on the e_i, and the search
- * optimizes `M(x, E_1(x), ...)`. E_i may read other engineered features e_j,
- * as long as no feature depends on itself.
+ * Derived features: features defined by an ensemble. Ensemble E_i defines
+ * the derived feature `d_i = E_i(x)`, the raw sum of its base score and
+ * leaf values (AddTree::eval). The main ensemble M may split on the d_i,
+ * and the search optimizes `M(x, E_1(x), ...)`; a prune box interval on d_i
+ * filters the inputs instead. E_i may read other derived features d_j, as
+ * long as no feature depends on itself.
  *
- * A search state's box constrains the input features and the e_i. It stands
- * for the inputs x in the box whose engineered features E_i(x) lie in the
- * box's interval I_i of e_i.
+ * A search state's box constrains the input features and the d_i. It stands
+ * for the inputs x in the box whose derived features E_i(x) lie in the
+ * box's interval I_i of d_i.
  *
  * - Propagation: the outputs of E_i on the box lie in [lo_i, hi_i], with
  *   lo_i (hi_i) the base score plus the sum of the smallest (largest)
  *   reachable leaf value of each tree. Intersecting I_i with [lo_i, hi_i]
  *   removes no input x, and tightens the bounds of the main trees that split
- *   on e_i. An empty interval means the box contains no input x.
+ *   on d_i. An empty interval means the box contains no input x.
  * - Realizability: when [lo_i, hi_i] lies inside I_i for every i, in
  *   topological order, every input x in the box has E_i(x) in I_i, so the box
  *   is not empty. A state whose main trees are all resolved is a solution
  *   only if its box is realizable; otherwise it is expanded on a tree of an
- *   FE ensemble (see expansion_tree).
+ *   E_i (see expansion_tree).
  *
  * The bounds are summed in the order of AddTree::eval (the base score, then
  * the trees in order). Rounding is monotone, so E_i(x) lies in
@@ -52,13 +52,14 @@
 
 namespace veritas {
 
-/** A feature-engineering ensemble: feature `feat_id` is `at.eval(x)`. */
-struct FeatureEnsemble {
+/** A derived feature: feature `feat_id` is `at.eval(x)`. */
+struct DerivedFeature {
     AddTree at;
     FeatId feat_id;
 };
 
-class FeatureEnsembles {
+/** The derived features of a search, see the file doc. */
+class DerivedFeatures {
     struct Ensemble {
         AddTreeFp at;
         FeatId feat_id;
@@ -82,33 +83,33 @@ class FeatureEnsembles {
     std::vector<NodeId> stack_;
 
 public:
-    /** No FE ensembles. */
-    FeatureEnsembles() = default;
+    /** No derived features. */
+    DerivedFeatures() = default;
 
     /**
-     * `fpmap` must contain the thresholds of the ensembles in `fes`, and
-     * outlive this object. An ensemble whose feature has no thresholds is
+     * `fpmap` must contain the thresholds of the ensembles in `derived`,
+     * and outlive this object. A derived feature that has no thresholds is
      * dropped: nothing reads it. Throws if an ensemble has more than one
      * leaf value, if two ensembles define the same feature, or if a feature
      * depends on itself.
      */
-    FeatureEnsembles(const std::vector<FeatureEnsemble>& fes,
-                     const FpMap& fpmap)
+    DerivedFeatures(const std::vector<DerivedFeature>& derived,
+                    const FpMap& fpmap)
         : fpmap_{&fpmap} {
-        size_t n = fes.size();
+        size_t n = derived.size();
         std::vector<std::vector<FeatId>> inputs(n);
         for (size_t i = 0; i < n; ++i) {
-            if (fes[i].at.num_leaf_values() != 1)
+            if (derived[i].at.num_leaf_values() != 1)
                 throw std::runtime_error(
-                    "FeatureEnsemble: only one leaf value is supported");
-            if (fes[i].feat_id < 0)
-                throw std::runtime_error("FeatureEnsemble: feat_id < 0");
+                    "DerivedFeature: only one leaf value is supported");
+            if (derived[i].feat_id < 0)
+                throw std::runtime_error("DerivedFeature: feat_id < 0");
             for (size_t j = 0; j < i; ++j)
-                if (fes[j].feat_id == fes[i].feat_id)
+                if (derived[j].feat_id == derived[i].feat_id)
                     throw std::runtime_error(
-                        "FeatureEnsemble: two ensembles define feature "
-                        + std::to_string(fes[i].feat_id));
-            for (const auto& [f, values] : fes[i].at.get_splits())
+                        "DerivedFeature: two ensembles define feature "
+                        + std::to_string(derived[i].feat_id));
+            for (const auto& [f, values] : derived[i].at.get_splits())
                 inputs[i].push_back(f);
             std::sort(inputs[i].begin(), inputs[i].end());
         }
@@ -122,7 +123,7 @@ public:
                 if (placed[i]) continue;
                 bool ready = true;
                 for (size_t j = 0; j < n && ready; ++j)
-                    if (!placed[j] && reads(inputs[i], fes[j].feat_id))
+                    if (!placed[j] && reads(inputs[i], derived[j].feat_id))
                         ready = false;
                 if (ready) {
                     placed[i] = 1;
@@ -131,15 +132,15 @@ public:
             }
             if (order.size() == before)
                 throw std::runtime_error(
-                    "FeatureEnsemble: an engineered feature depends on itself");
+                    "DerivedFeature: a derived feature depends on itself");
         }
 
         for (size_t i : order) {
-            FeatId f = fes[i].feat_id;
+            FeatId f = derived[i].feat_id;
             if (static_cast<size_t>(f) >= fpmap.splits_.size()
                     || fpmap.splits_[f].empty())
-                continue; // nothing reads e_i
-            Ensemble e{fpmap.transform(fes[i].at), f, inputs[i],
+                continue; // nothing reads d_i
+            Ensemble e{fpmap.transform(derived[i].at), f, inputs[i],
                        trees_.size()};
             for (size_t t = 0; t < e.at.size(); ++t)
                 trees_.push_back({ens_.size(), t});
@@ -154,21 +155,21 @@ public:
 
     bool empty() const { return ens_.empty(); }
 
-    /** One more than the largest feature an FE ensemble reads or defines.
+    /** One more than the largest feature an ensemble reads or defines.
      * The flatboxes passed to propagate have at least this size. */
     size_t num_features() const { return num_features_; }
 
-    /** Tree `g` in the global numbering of all FE trees. */
+    /** Tree `g` in the global numbering of the trees of all ensembles. */
     const TreeFp& tree(size_t g) const {
         return ens_[trees_[g].first].at[trees_[g].second];
     }
 
     /**
-     * Intersect the e_i intervals of the workspace's child with the bounds
-     * of the FE ensembles, with `box.refine`. The parent was propagated.
+     * Intersect the d_i intervals of the workspace's child with the bounds
+     * of the ensembles, with `box.refine`. The parent was propagated.
      * Only the ensembles that read a feature that changed (`box.changes()`)
      * are recomputed, in topological order: for the others, the parent's
-     * interval of e_i already lies inside the bound. False if an interval
+     * interval of d_i already lies inside the bound. False if an interval
      * became empty: then the child is only partly refined.
      */
     bool propagate(BoxWorkspace& box) {
@@ -211,10 +212,11 @@ public:
 
     /**
      * -1 if `box` is realizable (see the file doc). Otherwise the global
-     * index of the FE tree to expand on: the tree with the widest range of
-     * reachable leaf values of the first ensemble, in topological order,
-     * whose bound does not lie inside its interval. Splitting upstream first
-     * tightens the inputs of the ensembles downstream. `box` was propagated.
+     * index of the derived-feature tree to expand on: the tree with the
+     * widest range of reachable leaf values of the first ensemble, in
+     * topological order, whose bound does not lie inside its interval.
+     * Splitting upstream first tightens the inputs of the ensembles
+     * downstream. `box` was propagated.
      */
     int expansion_tree(const FlatBoxFp& box) {
         for (const Ensemble& e : ens_) {
@@ -297,7 +299,7 @@ private:
 
     void check_size(const FlatBoxFp& box) const {
         if (box.size() < num_features_)
-            throw std::logic_error("FeatureEnsembles: flatbox too small");
+            throw std::logic_error("DerivedFeatures: flatbox too small");
     }
 
     void mark_dirty(FeatId f) {

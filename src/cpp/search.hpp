@@ -138,7 +138,7 @@ struct Config {
      * [Multiclass only] Ignore a search state when it has a score for the
      * first action that is worse than the given score.
      *
-     * Counted in `stats.num_update_scores_fails`
+     * Counted in `stats.num_heuristic_rejects`
      */
     FloatT multi_ignore_state_when_class0_worse_than;
 
@@ -154,12 +154,13 @@ struct Config {
 
     /**
      * Get a Search that optimizes `at(x, E_1(x), ...)`, where feature
-     * `fes[i].feat_id` is `fes[i].at.eval(x)`, see derived_features.hpp.
-     * The prune box may constrain the engineered features.
+     * `derived[i].feat_id` is `derived[i].at.eval(x)`, see
+     * derived_features.hpp. The prune box may constrain the derived
+     * features.
      */
     std::shared_ptr<Search> get_search(
         const AddTree& at, const FlatBox& prune_box,
-        const std::vector<FeatureEnsemble>& fes) const;
+        const std::vector<DerivedFeature>& derived) const;
 };
 
 struct Statistics {
@@ -172,15 +173,17 @@ struct Statistics {
      * heuristic.hpp). Included in `num_states_ignored`. */
     size_t num_states_cut_off = 0;
 
-    size_t num_update_scores_fails = 0;
+    /** States the heuristic rejected: score_root or score_child returned
+     * false (see heuristic.hpp). */
+    size_t num_heuristic_rejects = 0;
 
     /** States visited in focal lists, summed over all steps (0 when the
      * focal list is disabled, see Config::focal_eps). */
     size_t num_focal_visits = 0;
 
-    /** States dropped because the bound of a feature-engineering ensemble
-     * emptied the interval of its feature (see FeatureEnsembles). */
-    size_t num_fe_infeasible = 0;
+    /** States dropped because the bound of a derived feature emptied its
+     * interval (see DerivedFeatures). */
+    size_t num_derived_infeasible = 0;
 };
 
 enum class StopReason {
@@ -254,13 +257,14 @@ protected:
     BlockStore<IntervalPairFp> store_;
     FlatBoxFp prune_box_;
 
-    /** The feature-engineering ensembles, empty if there are none. */
-    FeatureEnsembles derived_;
-    /** The FE bounds empty the prune box: the search has no root. */
+    /** The derived features, empty if there are none. */
+    DerivedFeatures derived_;
+    /** The derived-feature bounds empty the prune box: the search has no
+     * root. */
     bool prune_box_infeasible_;
 
     Search(const Config& config, const AddTree& at, const FlatBox& prune_box,
-           const std::vector<FeatureEnsemble>& fes);
+           const std::vector<DerivedFeature>& derived);
 
 public:
     virtual ~Search() { /* required, otherwise pybind11 memory leak */ }

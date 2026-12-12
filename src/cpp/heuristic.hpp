@@ -29,13 +29,13 @@
  *   builds them here.
  * - `bool score_root(at, flatbox, State& root)`: scores the root state,
  *   whose box is empty: its flat box `flatbox` is the prune box. False drops
- *   the root (counted in `stats.num_update_scores_fails`).
+ *   the root (counted in `stats.num_heuristic_rejects`).
  * - `bool score_child(at, parent, ExpansionLeaf leaf, box, State& child)`:
  *   scores the child of `parent` whose flat box is `box.child()` (the prune
  *   box included). `box.changes()` are its refinements of the parent's flat
  *   box `box.parent()`, propagated derived-feature intervals included.
  *   `leaf` is the leaf whose box refined the child (see ExpansionLeaf). False
- *   drops the child (counted in `stats.num_update_scores_fails`).
+ *   drops the child (counted in `stats.num_heuristic_rejects`).
  *
  * - `int expansion_tree(const State& s) const`: the main tree to expand the
  *   popped state `s` on, or -1, see "Expansion tree".
@@ -60,53 +60,53 @@
  * SearchImpl::expansion_tree_), the engine asks the heuristic's
  * `expansion_tree` for the main tree to expand it on, or -1 exactly when all
  * main trees are resolved (each has a single leaf that contains the state's
- * box). The heuristic is responsible for that -1: it is the only way a
- * state can become a solution. A tree other than -1 is the tree the state
- * is expanded on. For -1, the engine checks the derived features: if the
- * box is not realizable, the state is expanded on an FE tree (see below),
- * otherwise it is a solution. `expansion_tree` runs once per popped state,
- * not per scored child (most children are never popped); a heuristic may
- * instead choose while scoring and store the choice in its State (Basic,
- * Multi). A residual state of partial expansion keeps its parent's
- * expansion tree.
+ * box). The heuristic is responsible for that -1: it is the only way a state
+ * can become a solution. A tree other than -1 is the tree the state is
+ * expanded on. For -1, the engine checks the derived features: if the box is
+ * not realizable, the state is expanded on a derived-feature tree (see
+ * below), otherwise it is a solution. `expansion_tree` runs once per popped
+ * state, not per scored child (most children are never popped); a heuristic
+ * may instead choose while scoring and store the choice in its State (Basic,
+ * Multi). A residual state of partial expansion keeps its parent's expansion
+ * tree.
  *
  * Flat boxes: the engine builds every flat box that it passes to a
  * heuristic (the root's, `box.parent()` and `box.child()`) as the prune box
  * intersected with a state's box, with an interval for every feature that a
- * main tree splits on or that an FE ensemble reads or defines (see
+ * main tree splits on or that a derived feature reads or defines (see
  * SearchImpl::load_box_). A heuristic may index them by any such feature
  * without a bounds check.
  *
- * Feature-engineering (FE) ensembles: a state whose main trees are all
- * resolved is a solution only if its box is realizable (see
- * FeatureEnsembles::expansion_tree). Otherwise the engine expands it on a
- * tree of an FE ensemble, numbered after the main trees: `at.size() + g`,
- * with g the tree's global index in FeatureEnsembles
+ * Derived features (derived_features.hpp): a state whose main trees are
+ * all resolved is a solution only if its box is realizable (see
+ * DerivedFeatures::expansion_tree). Otherwise the engine expands it on a
+ * tree of a derived feature's ensemble, numbered after the main trees:
+ * `at.size() + g`, with g the tree's global index in DerivedFeatures
  * (SearchImpl::expansion_tree_). It decides this when the state is popped,
- * not when it is scored: most states are never popped. The leaves of an FE
- * tree resolve no main tree, and their values are not bounds on the
- * output: no early cutoff, no precomputed leaf boxes, no partial expansion.
- * The engine propagates every child's box (FeatureEnsembles::propagate)
- * before the child is scored. Heuristics do not see the FE ensembles, only their
- * effect on the flat boxes.
+ * not when it is scored: most states are never popped. The leaves of a
+ * derived-feature tree resolve no main tree, and their values are not
+ * bounds on the output: no early cutoff, no precomputed leaf boxes, no
+ * partial expansion. The engine propagates every child's box
+ * (DerivedFeatures::propagate) before the child is scored. Heuristics do
+ * not see the derived features, only their effect on the flat boxes.
  *
  * Expansion (SearchImpl::expand_): the engine loads the parent's flat box
  * into a BoxWorkspace `box` (`box.parent()`), and generates one child per
- * leaf of the expansion tree (the heuristic's, or an FE tree, see "Expansion
- * tree") that overlaps it, in LeafIter order. A heuristic with
+ * leaf of the expansion tree (the heuristic's, or a derived-feature tree,
+ * see "Expansion tree") that overlaps it, in LeafIter order. A heuristic with
  * `expand_partial` takes over instead for main trees when partial expansion
  * is on. The children are passed to SearchImpl::ExpansionSink (search.cpp),
  * which `expand_partial` also uses:
  *
  * - `sink.child(parent, leaf, ivals)` generates the child of `leaf`, whose
- *   box is the parent's box refined by `ivals` (the leaf's box or root
- *   path): the engine refines the workspace's child, propagates the FE
+ *   box is the parent's box refined by `ivals` (the leaf's box or root path):
+ *   the engine refines the workspace's child, propagates the derived-feature
  *   bounds, calls `score_child`, pushes the child to open if it is kept
  *   (scored successfully, valid, and not ignored), and restores the
  *   workspace. A kept child stores its box (made from `box.changes()`) and
- *   the heuristic's payload() if it has one; this may throw BlockStoreOOM.
- *   A child whose box the FE bounds empty is not scored; it is counted in
- *   `stats.num_fe_infeasible`.
+ *   the heuristic's payload() if it has one; this may throw BlockStoreOOM. A
+ *   child whose box the derived-feature bounds empty is not scored; it is
+ *   counted in `stats.num_derived_infeasible`.
  * - `bool sink.cut_off_if_worse(bound)`: true if a child whose open score
  *   is at best `bound` would be ignored
  *   (Config::ignore_state_when_worse_than). It is then counted as ignored

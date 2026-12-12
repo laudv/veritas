@@ -1,7 +1,7 @@
-"""Tests for feature-engineering (FE) ensembles: Config.get_search(at,
-prune_box, feature_ensembles). Feature `fe.feat_id` of every input is
-`fe.at.eval(x)`, and the search optimizes the main ensemble on the inputs
-extended with the engineered features.
+"""Tests for derived features: Config.get_search(at, prune_box,
+derived_features). Feature `d.feat_id` of every input is `d.at.eval(x)`, and
+the search optimizes the main ensemble on the inputs extended with the
+derived features.
 
 The ground truth is a brute force over the cells of the input space: the
 whole pipeline is constant between consecutive split thresholds on the input
@@ -13,7 +13,7 @@ import unittest
 import numpy as np
 
 import veritas
-from veritas import Config, FeatureEnsemble, HeuristicType, Interval, StopReason
+from veritas import Config, DerivedFeature, HeuristicType, Interval, StopReason
 
 try:
     import xgboost as xgb
@@ -58,24 +58,24 @@ def cell_points(ats, num_inputs, box):
     return np.array(list(itertools.product(*axes)))
 
 
-def pipeline(main, fes, X_inputs):
-    """Main ensemble output and full feature matrix; `fes` is a list of
+def pipeline(main, derived, X_inputs):
+    """Main ensemble output and full feature matrix; `derived` is a list of
     (AddTree, feat_id) in topological order."""
-    num_cols = max([X_inputs.shape[1]] + [f + 1 for _, f in fes])
+    num_cols = max([X_inputs.shape[1]] + [f + 1 for _, f in derived])
     X = np.zeros((X_inputs.shape[0], num_cols))
     X[:, : X_inputs.shape[1]] = X_inputs
-    for at, f in fes:
+    for at, f in derived:
         X[:, f] = at.eval(X[:, : at.get_maximum_feat_id() + 1]).ravel()
     return main.eval(X[:, : main.get_maximum_feat_id() + 1]).ravel(), X
 
 
-def brute_force(main, fes, num_inputs, box):
+def brute_force(main, derived, num_inputs, box):
     """(max, min) of the pipeline over the inputs in `box`. A constraint on
-    an engineered feature in `box` filters the inputs."""
-    X_inputs = cell_points([main] + [at for at, _ in fes], num_inputs, box)
-    out, X = pipeline(main, fes, X_inputs)
+    a derived feature in `box` filters the inputs."""
+    X_inputs = cell_points([main] + [at for at, _ in derived], num_inputs, box)
+    out, X = pipeline(main, derived, X_inputs)
     keep = np.ones(len(out), dtype=bool)
-    for _, f in fes:
+    for _, f in derived:
         if f in box:
             keep &= (X[:, f] >= box[f][0]) & (X[:, f] < box[f][1])
     return out[keep].max(), out[keep].min()
@@ -85,14 +85,14 @@ def prune_box(box, num_features):
     return [Interval(*box[f]) if f in box else Interval() for f in range(num_features)]
 
 
-def run_search(main, fes, h, box=None, num_features=0, partial=False, **conf):
+def run_search(main, derived, h, box=None, num_features=0, partial=False, **conf):
     c = Config(h)
     c.focal_eps = 1.0  # best-first: the first solution is the optimum
     c.partial_expansion = partial
     for k, v in conf.items():
         setattr(c, k, v)
     pb = prune_box(box or {}, num_features)
-    s = c.get_search(main, pb, [FeatureEnsemble(at, f) for at, f in fes])
+    s = c.get_search(main, pb, [DerivedFeature(at, f) for at, f in derived])
     r = s.steps(100_000)
     while r == StopReason.NONE:
         r = s.steps(100_000)
@@ -113,8 +113,8 @@ def solution_point(sol, num_inputs):
 
 
 @unittest.skipIf(xgb is None, "xgboost not installed")
-class TestFeatureEnsemblesBMI(unittest.TestCase):
-    """A diabetes risk model that uses an engineered feature, BMI =
+class TestDerivedFeaturesBMI(unittest.TestCase):
+    """A diabetes risk model that uses a derived feature, BMI =
     weight / height^2. BMI is not a tree ensemble, so the pipeline
     replaces it by an ensemble trained to approximate it from height and
     weight, which makes the whole pipeline verifiable.
@@ -141,12 +141,12 @@ class TestFeatureEnsemblesBMI(unittest.TestCase):
         logit = -7 + 0.22 * (bmi - 18) + 0.05 * (age - 20)
         y = rng.uniform(size=n) < 1 / (1 + np.exp(-logit))
         cls.M = train_xgb(xgb.XGBClassifier, np.column_stack([X, bmi_hat]), y, 40, 3, 0)
-        cls.fes = [(cls.E, cls.BMI)]
+        cls.derived = [(cls.E, cls.BMI)]
 
     def check_query(self, box):
-        true_max, _ = brute_force(self.M, self.fes, 3, box)
+        true_max, _ = brute_force(self.M, self.derived, 3, box)
         for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_INCREMENTAL_OUTPUT):
-            s, r = run_search(self.M, self.fes, h, box, 4)
+            s, r = run_search(self.M, self.derived, h, box, 4)
             self.assertEqual(r, StopReason.OPTIMAL)
             sol = s.get_solution(0)
             self.assertAlmostEqual(sol.output, true_max, places=9)
@@ -154,7 +154,7 @@ class TestFeatureEnsemblesBMI(unittest.TestCase):
             # The solution box is realizable: any input in it has its BMI
             # in the box, and the pipeline's output is the solution's.
             x = solution_point(sol, 3)
-            out, X = pipeline(self.M, self.fes, x[None, :])
+            out, X = pipeline(self.M, self.derived, x[None, :])
             self.assertAlmostEqual(out[0], sol.output, places=9)
             ival = sol.box()[self.BMI]
             self.assertTrue(ival.lo <= X[0, self.BMI] < ival.hi)
@@ -164,7 +164,7 @@ class TestFeatureEnsemblesBMI(unittest.TestCase):
             s_naive, _ = run_search(self.M, [], h, box, 4)
             sol_naive = s_naive.get_solution(0)
             self.assertGreater(sol_naive.output, true_max)
-            _, X = pipeline(self.M, self.fes, solution_point(sol_naive, 3)[None, :])
+            _, X = pipeline(self.M, self.derived, solution_point(sol_naive, 3)[None, :])
             ival = sol_naive.box()[self.BMI]
             self.assertFalse(ival.lo <= X[0, self.BMI] < ival.hi)
         return true_max
@@ -173,7 +173,7 @@ class TestFeatureEnsemblesBMI(unittest.TestCase):
         """Highest risk of a 30-40 year old, 170-190 cm tall, under 75 kg."""
         self.check_query({self.AGE: (30, 40), self.HEIGHT: (170, 190), self.WEIGHT: (-np.inf, 75)})
 
-    def test_engineered_feature_bounded(self):
+    def test_derived_feature_bounded(self):
         """Highest risk of someone under 40 with a normal BMI (< 25)."""
         self.check_query({self.AGE: (-np.inf, 40), self.BMI: (-np.inf, 25)})
 
@@ -184,10 +184,10 @@ class TestFeatureEnsemblesBMI(unittest.TestCase):
         counterexample."""
         box = {self.AGE: (-np.inf, 40), self.BMI: (-np.inf, 25)}
         threshold = np.log(0.1 / 0.9)  # p = 10%
-        true_max, _ = brute_force(self.M, self.fes, 3, box)
+        true_max, _ = brute_force(self.M, self.derived, 3, box)
         self.assertLess(true_max, threshold)
         for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_INCREMENTAL_OUTPUT):
-            s, r = run_search(self.M, self.fes, h, box, 4, ignore_state_when_worse_than=threshold)
+            s, r = run_search(self.M, self.derived, h, box, 4, ignore_state_when_worse_than=threshold)
             self.assertEqual(r, StopReason.NO_MORE_OPEN)
             self.assertEqual(s.num_solutions(), 0)
             s, r = run_search(self.M, [], h, box, 4, ignore_state_when_worse_than=threshold)
@@ -195,7 +195,7 @@ class TestFeatureEnsemblesBMI(unittest.TestCase):
 
 
 @unittest.skipIf(xgb is None, "xgboost not installed")
-class TestFeatureEnsemblesRandom(unittest.TestCase):
+class TestDerivedFeaturesRandom(unittest.TestCase):
     """Random models against the brute force, for every heuristic. E1 reads
     the inputs 0 and 1; in the chain case, E2 reads input 2 and e1."""
 
@@ -207,29 +207,29 @@ class TestFeatureEnsemblesRandom(unittest.TestCase):
         n = 400
         X = rng.uniform(0, 1, size=(n, self.NUM_INPUTS)).astype(np.float32).astype(np.float64)
         E1 = train_xgb(xgb.XGBRegressor, X[:, :2], X[:, 0] / (0.2 + X[:, 1]), 6, 3, seed)
-        fes = [(E1, self.E1)]
-        _, Xall = pipeline(E1, fes, X)  # main is a placeholder here
+        derived = [(E1, self.E1)]
+        _, Xall = pipeline(E1, derived, X)  # main is a placeholder here
         if chain:
             Xpad = np.zeros((n, self.E1 + 1))
             Xpad[:, 2:] = Xall[:, 2 : self.E1 + 1]
             E2 = train_xgb(xgb.XGBRegressor, Xpad, Xpad[:, 2] * Xpad[:, 3], 6, 3, seed + 1)
-            fes.append((E2, self.E2))
-        _, Xall = pipeline(E1, fes, X)
+            derived.append((E2, self.E2))
+        _, Xall = pipeline(E1, derived, X)
         y = np.sin(3 * Xall[:, self.E1]) - Xall[:, 2] + rng.normal(0, 0.1, n)
         if chain:
             y += Xall[:, self.E2]
         M = train_xgb(xgb.XGBRegressor, Xall, y, 10, 3, seed + 2)
-        return M, fes
+        return M, derived
 
     def test_brute_force(self):
         for seed in range(8):
             for chain in (False, True):
-                M, fes = self.models(seed, chain)
-                true_max, true_min = brute_force(M, fes, self.NUM_INPUTS, {})
+                M, derived = self.models(seed, chain)
+                true_max, true_min = brute_force(M, derived, self.NUM_INPUTS, {})
                 steps = {}
                 for h, partial in ALL_HEURISTICS:
                     with self.subTest(seed=seed, chain=chain, h=h, partial=partial):
-                        s, r = run_search(M, fes, h, partial=partial)
+                        s, r = run_search(M, derived, h, partial=partial)
                         self.assertEqual(r, StopReason.OPTIMAL)
                         expected = true_max if is_max(h) else true_min
                         self.assertAlmostEqual(s.get_solution(0).output, expected, places=9)
@@ -241,22 +241,22 @@ class TestFeatureEnsemblesRandom(unittest.TestCase):
                                  steps[(HeuristicType.MIN_INCREMENTAL_OUTPUT, False)])
 
     def test_lockstep(self):
-        """Basic and Incremental compute the same bounds, so with FE ensembles
-        too they must expand the same states: compare them after every
-        step, with best-first and focal search, with and without an ignore
-        threshold (Incremental's early cutoff). The chain case splits on FE
-        trees whose root paths constrain a feature twice. States whose
-        bounds tie may be popped in a different order (see check_lockstep
-        and compare_lockstep in test_search.cpp).
+        """Basic and Incremental compute the same bounds, so with derived
+        features too they must expand the same states: compare them after
+        every step, with best-first and focal search, with and without an
+        ignore threshold (Incremental's early cutoff). The chain case splits
+        on derived-feature trees whose root paths constrain a feature twice.
+        States whose bounds tie may be popped in a different order (see
+        check_lockstep and compare_lockstep in test_search.cpp).
 
-        A child that Incremental cuts off is never propagated, so it is counted
-        as ignored where Basic may count it as FE-infeasible: only the sum
-        of the two counts must match."""
+        A child that Incremental cuts off is never propagated, so it is
+        counted as ignored where Basic may count it as derived-infeasible:
+        only the sum of the two counts must match."""
         num_cut_off = 0
         for seed in range(4):
             for chain in (False, True):
-                M, fes = self.models(seed, chain)
-                true_max, true_min = brute_force(M, fes, self.NUM_INPUTS, {})
+                M, derived = self.models(seed, chain)
+                true_max, true_min = brute_force(M, derived, self.NUM_INPUTS, {})
                 for d in ("max", "min"):
                     hb, hp = ((HeuristicType.MAX_OUTPUT, HeuristicType.MAX_INCREMENTAL_OUTPUT)
                               if d == "max" else
@@ -266,26 +266,26 @@ class TestFeatureEnsemblesRandom(unittest.TestCase):
                         for frac in (None, 0.5):
                             with self.subTest(seed=seed, chain=chain, d=d, eps=eps, frac=frac):
                                 num_cut_off += self.check_lockstep(
-                                        M, fes, hb, hp, eps, frac, opt)
+                                        M, derived, hb, hp, eps, frac, opt)
         self.assertGreater(num_cut_off, 0)
 
     @staticmethod
-    def lockstep_search(M, fes, h, eps, threshold):
+    def lockstep_search(M, derived, h, eps, threshold):
         c = Config(h)
         c.focal_eps = eps
         c.stop_when_optimal = False
         c.stop_when_num_solutions_exceeds = 50
         if threshold is not None:
             c.ignore_state_when_worse_than = threshold
-        return c.get_search(M, [], [FeatureEnsemble(at, f) for at, f in fes])
+        return c.get_search(M, [], [DerivedFeature(at, f) for at, f in derived])
 
-    def check_lockstep(self, M, fes, hb, hp, eps, frac, opt):
+    def check_lockstep(self, M, derived, hb, hp, eps, frac, opt):
         threshold = None
         if frac is not None:
-            root = self.lockstep_search(M, fes, hb, eps, None).current_bounds().top_of_open
+            root = self.lockstep_search(M, derived, hb, eps, None).current_bounds().top_of_open
             threshold = opt - frac * (root - opt)
-        sb = self.lockstep_search(M, fes, hb, eps, threshold)
-        sp = self.lockstep_search(M, fes, hp, eps, threshold)
+        sb = self.lockstep_search(M, derived, hb, eps, threshold)
+        sp = self.lockstep_search(M, derived, hp, eps, threshold)
         # Incremental sums gscore in a different order; atleast is -inf or inf
         # before the first solution.
         close = lambda a, b: a == b or abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
@@ -318,9 +318,9 @@ class TestFeatureEnsemblesRandom(unittest.TestCase):
                 self.assertEqual(rb, rp, state)
                 self.assertTrue(close(bb.atleast, bp.atleast), state)
                 self.assertEqual(sb.num_solutions(), sp.num_solutions(), state)
-                self.assertEqual(tb.num_update_scores_fails, tp.num_update_scores_fails, state)
-                self.assertEqual(tb.num_states_ignored + tb.num_fe_infeasible,
-                                 tp.num_states_ignored + tp.num_fe_infeasible, state)
+                self.assertEqual(tb.num_heuristic_rejects, tp.num_heuristic_rejects, state)
+                self.assertEqual(tb.num_states_ignored + tb.num_derived_infeasible,
+                                 tp.num_states_ignored + tp.num_derived_infeasible, state)
             self.assertEqual(tb.num_states_cut_off, 0)
         self.assertEqual(rb, rp)
         self.assertEqual(sb.num_solutions(), sp.num_solutions())
@@ -330,23 +330,23 @@ class TestFeatureEnsemblesRandom(unittest.TestCase):
         return sp.stats.num_states_cut_off
 
     def test_prune_box(self):
-        """A prune box on an input and on both engineered features."""
-        M, fes = self.models(3, True)
-        _, X = pipeline(M, fes, cell_points([M] + [at for at, _ in fes], self.NUM_INPUTS, {}))
+        """A prune box on an input and on both derived features."""
+        M, derived = self.models(3, True)
+        _, X = pipeline(M, derived, cell_points([M] + [at for at, _ in derived], self.NUM_INPUTS, {}))
         box = {
             0: (0.2, 0.7),
             self.E1: tuple(np.quantile(X[:, self.E1], [0.2, 0.6])),
             self.E2: (-np.inf, np.quantile(X[:, self.E2], 0.5)),
         }
-        true_max, true_min = brute_force(M, fes, self.NUM_INPUTS, box)
+        true_max, true_min = brute_force(M, derived, self.NUM_INPUTS, box)
         for h, partial in ALL_HEURISTICS:
             with self.subTest(h=h, partial=partial):
-                s, _ = run_search(M, fes, h, box, self.E2 + 1, partial=partial)
+                s, _ = run_search(M, derived, h, box, self.E2 + 1, partial=partial)
                 expected = true_max if is_max(h) else true_min
                 self.assertAlmostEqual(s.get_solution(0).output, expected, places=9)
 
 
-class TestFeatureEnsemblesSmall(unittest.TestCase):
+class TestDerivedFeaturesSmall(unittest.TestCase):
     """Hand-built ensembles. Input 0 is x; feature 1 is e = E(x)."""
 
     @staticmethod
@@ -382,10 +382,10 @@ class TestFeatureEnsemblesSmall(unittest.TestCase):
             s, r = run_search(M, [(E, 1)], h, {1: (4.0, np.inf)}, 2)
             self.assertEqual(r, StopReason.NO_MORE_OPEN)
             self.assertEqual(s.num_solutions(), 0)
-            self.assertEqual(s.stats.num_fe_infeasible, 1)
+            self.assertEqual(s.stats.num_derived_infeasible, 1)
 
     def test_unread_feature(self):
-        """An FE ensemble whose feature nothing reads changes nothing."""
+        """A derived feature whose feature nothing reads changes nothing."""
         E = self.stump(0, 5.0, 1.0, 3.0)
         M = self.stump(0, 2.0, 0.0, 10.0)
         s0, _ = run_search(M, [], HeuristicType.MAX_INCREMENTAL_OUTPUT)
@@ -399,13 +399,13 @@ class TestFeatureEnsemblesSmall(unittest.TestCase):
         config = Config(HeuristicType.MAX_OUTPUT)
         cyclic = self.stump(1, 2.0, 0.0, 1.0)  # e = E(e)
         with self.assertRaisesRegex(RuntimeError, "depends on itself"):
-            config.get_search(M, [], [FeatureEnsemble(cyclic, 1)])
+            config.get_search(M, [], [DerivedFeature(cyclic, 1)])
         with self.assertRaisesRegex(RuntimeError, "two ensembles define"):
-            config.get_search(M, [], [FeatureEnsemble(E, 1), FeatureEnsemble(E, 1)])
+            config.get_search(M, [], [DerivedFeature(E, 1), DerivedFeature(E, 1)])
         multi = veritas.AddTree(2, veritas.AddTreeType.REGR)
         multi.add_tree()
         with self.assertRaisesRegex(RuntimeError, "one leaf value"):
-            config.get_search(M, [], [FeatureEnsemble(multi, 1)])
+            config.get_search(M, [], [DerivedFeature(multi, 1)])
 
 
 if __name__ == "__main__":

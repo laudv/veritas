@@ -4,16 +4,16 @@
  * The search engine. Search (search.hpp) is the public interface, in
  * float values; SearchImpl<H> runs the search for heuristic H
  * (heuristic.hpp), chosen at run time by visit_heuristic. The engine works
- * in Fp ranks: Search::Search maps the ensemble, the prune box and the FE
- * ensembles with an FpMap.
+ * in Fp ranks: Search::Search maps the ensemble, the prune box and the
+ * derived features with an FpMap.
  *
  * One step (step_):
  *
  *     pop_from_focal_          best focal score in the focal band of open
  *     load_box_                its flat box (prune box ∩ box) → box_
- *     expansion_tree_          the heuristic's expansion_tree, or an FE
- *                              tree if all main trees are resolved and the
- *                              box is not realizable
+ *     expansion_tree_          the heuristic's expansion_tree, or a
+ *                              derived-feature tree if all main trees are
+ *                              resolved and the box is not realizable
  *     -1?                      solution: push_solution_
  *     otherwise expand_:
  *       for each leaf of the expansion tree that overlaps the box (LeafIter),
@@ -21,7 +21,8 @@
  *         [child_bound]        early cutoff (sink.cut_off_if_worse)
  *         ExpansionSink::child:
  *           box_.apply         the leaf's box or root path
- *           derived_.propagate FE bounds; empty → num_fe_infeasible
+ *           derived_.propagate derived-feature bounds; empty →
+ *                              num_derived_infeasible
  *           score_child        the heuristic: scores
  *           keep_state_        valid, scored, not ignored
  *           store_child_       box (from box_.changes()), payload → open
@@ -30,7 +31,7 @@
  *
  * init_ does the same for the root: prepare, load_box_, score_root on the
  * prune box, keep_state_, store its payload, push to open. An infeasible
- * prune box (FE bounds) gives no root.
+ * prune box (derived-feature bounds) gives no root.
  *
  * Copyright 2023 DTAI Research Group - KU Leuven.
  * License: Apache License 2.0
@@ -187,7 +188,9 @@ private:
     LeafIter<TreeFp> expand_iter_;
     BoxWorkspace box_; // the parent's and the child's flat box
     std::vector<IntervalPairFp> path_; // the root path of a leaf
-    size_t num_box_features_; // box_ has an interval for every feature of the main trees and the FE ensembles
+    // box_ has an interval for every feature of the main trees and of the
+    // derived features
+    size_t num_box_features_;
 
     bool is_oom_;
 
@@ -196,8 +199,8 @@ public:
 
     SearchImpl(const Config& config, std::shared_ptr<Heuristic> h,
             const AddTree& at, const FlatBox& prune_box,
-            const std::vector<FeatureEnsemble>& fes)
-        : Search(config, at, prune_box, fes)
+            const std::vector<DerivedFeature>& derived)
+        : Search(config, at, prune_box, derived)
         , payload_store_{HAS_PAYLOAD ? config.memory_min_block_size : 0}
         , open_{}
         , focal_{}
@@ -346,7 +349,7 @@ private:
                 static_cast<size_t>(atfp_.get_maximum_feat_id()) + 1,
                 derived_.num_features());
         if (prune_box_infeasible_) {
-            ++stats.num_fe_infeasible;
+            ++stats.num_derived_infeasible;
             return;
         }
         State initial_state;
@@ -437,8 +440,8 @@ private:
     /**
      * The tree to expand the popped `state` on, its box loaded in box_: the
      * heuristic's expansion_tree, or, if all main trees are resolved (-1)
-     * and the box is not realizable, the FE tree that
-     * FeatureEnsembles::expansion_tree picks, numbered `at.size() + g`. -1:
+     * and the box is not realizable, the derived-feature tree that
+     * DerivedFeatures::expansion_tree picks, numbered `at.size() + g`. -1:
      * the state is a solution (see "Expansion tree" in heuristic.hpp).
      */
     int expansion_tree_(const State& state) {
@@ -451,18 +454,18 @@ private:
 
     /**
      * Generate the children of `parent`, whose flat box is loaded in box_
-     * (see "Expansion" in heuristic.hpp): one child per leaf of the
-     * expansion tree `tree` (see expansion_tree_) that overlaps the parent's
-     * flat box, in LeafIter order. A leaf of a main tree resolves that tree
-     * (ExpansionLeaf::tree); a leaf of an FE tree resolves none. The
-     * child's box is the parent's box refined by the leaf's box if the
+     * (see "Expansion" in heuristic.hpp): one child per leaf of the expansion
+     * tree `tree` (see expansion_tree_) that overlaps the parent's flat box,
+     * in LeafIter order. A leaf of a main tree resolves that tree
+     * (ExpansionLeaf::tree); a leaf of a derived-feature tree resolves none.
+     * The child's box is the parent's box refined by the leaf's box if the
      * heuristic has it precomputed (leaf_box, main trees only), and by the
      * leaf's root path otherwise.
      *
      * Early cutoff: for a main tree, a heuristic with child_bound bounds a
      * child's open score before it is scored; a child whose bound would be
-     * ignored is skipped. FE leaf values are not bounds on the output, so
-     * FE trees have no cutoff.
+     * ignored is skipped. The leaf values of a derived-feature tree are not
+     * bounds on the output, so those trees have no cutoff.
      *
      * With Config::partial_expansion, a heuristic with expand_partial
      * expands main trees instead.
@@ -517,16 +520,17 @@ private:
         /**
          * The child of `parent` whose box is the parent's box refined by
          * `ivals`, the box or root path of `leaf`: refine box_'s child,
-         * propagate the FE bounds, score it with the heuristic, push it to
-         * open if it is kept, and restore box_. Only a kept child stores its
-         * box, made from box_.changes(), and the heuristic's payload.
+         * propagate the derived-feature bounds, score it with the heuristic,
+         * push it to open if it is kept, and restore box_. Only a kept child
+         * stores its box, made from box_.changes(), and the heuristic's
+         * payload.
          */
         void child(const State& parent, ExpansionLeaf leaf,
                    std::span<const IntervalPairFp> ivals) {
             BoxWorkspace& box = search.box_;
             box.apply(ivals);
             if (!search.derived_.propagate(box)) {
-                ++search.stats.num_fe_infeasible;
+                ++search.stats.num_derived_infeasible;
             } else {
                 State child;
                 bool success = search.heuristic->score_child(
@@ -610,7 +614,7 @@ private:
             throw std::logic_error("open score is not finite");
 #endif
         if (!scored) {
-            ++stats.num_update_scores_fails;
+            ++stats.num_heuristic_rejects;
         } else if (heuristic->open_isworse(
                    state.open_score(),
                    config.ignore_state_when_worse_than)) {
@@ -885,19 +889,19 @@ Config::get_search(const AddTree& at, const FlatBox& prune_box) const {
 
 std::shared_ptr<Search>
 Config::get_search(const AddTree& at, const FlatBox& prune_box,
-                   const std::vector<FeatureEnsemble>& fes) const {
-    return visit_heuristic(heuristic, [this, &at, &prune_box, &fes](auto tag)
+                   const std::vector<DerivedFeature>& derived) const {
+    return visit_heuristic(heuristic, [this, &at, &prune_box, &derived](auto tag)
             -> std::shared_ptr<Search> {
         using H = typename decltype(tag)::type;
         auto h = H::create(*this, at);
         return std::make_shared<SearchImpl<H>>(*this, std::move(h), at,
-                                               prune_box, fes);
+                                               prune_box, derived);
     }, &at);
 }
 
 // Search constructor
 Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box,
-               const std::vector<FeatureEnsemble>& fes)
+               const std::vector<DerivedFeature>& derived)
     : config{config}
     , stats{}
     , at_{at.neutralize_negative_leaf_values()}
@@ -916,15 +920,15 @@ Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box
     if (!(config.focal_delta >= 0.0))
         throw std::runtime_error("focal_delta must be >= 0");
     check_finite(at, "the ensemble");
-    for (const FeatureEnsemble& fe : fes)
-        check_finite(fe.at, "a feature ensemble");
+    for (const DerivedFeature& d : derived)
+        check_finite(d.at, "a derived feature");
 
-    // One rank space for the main ensemble, the FE ensembles and the prune
-    // box: the main ensemble's splits on an engineered feature and the
-    // bounds of its FE ensemble are compared in it.
+    // One rank space for the main ensemble, the derived features' ensembles
+    // and the prune box: the main ensemble's splits on a derived feature and
+    // the bounds of its ensemble are compared in it.
     fpmap_.add(at_);
-    for (const FeatureEnsemble& fe : fes)
-        fpmap_.add(fe.at);
+    for (const DerivedFeature& d : derived)
+        fpmap_.add(d.at);
     fpmap_.add(prune_box);
     fpmap_.finalize();
     atfp_ = fpmap_.transform(at_);
@@ -936,8 +940,9 @@ Search::Search(const Config& config, const AddTree& at, const FlatBox& prune_box
     }
 
     // The root's box is empty and the prune box applies to every state, so
-    // the FE bounds of the root are propagated into the prune box.
-    derived_ = FeatureEnsembles(fes, fpmap_);
+    // the derived-feature bounds of the root are propagated into the prune
+    // box.
+    derived_ = DerivedFeatures(derived, fpmap_);
     if (!derived_.empty()) {
         if (prune_box_.size() < derived_.num_features())
             prune_box_.resize(derived_.num_features(), IntervalFp());

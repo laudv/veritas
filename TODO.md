@@ -294,11 +294,11 @@ layer already generalizes to multiple ensembles for free (boxes are
 per-feature-id, ensemble-agnostic); the real work is in bound propagation,
 not in the state representation.
 
-Prototype implemented (derived_features.hpp, tests/test_feature_ensembles.py):
-several FE ensembles, which may read each other's features (a DAG), with every
-heuristic, including the pointer heuristics with partial expansion. Python:
-`Config.get_search(at, prune_box, feature_ensembles=[FeatureEnsemble(at_i,
-feat_id_i)])`. Correct against a brute force on random models and on a BMI
+Prototype implemented (derived_features.hpp, tests/test_derived_features.py;
+called FE ensembles before v1 step 6): several derived features, which may
+read each other (a DAG), with every heuristic, including the incremental
+heuristics with partial expansion. Python: `Config.get_search(at, prune_box,
+derived_features=[DerivedFeature(at_i, feat_id_i)])`. Correct against a brute force on random models and on a BMI
 example, where the search without the BMI ensemble answers with people whose
 BMI does not match their height and weight.
 
@@ -356,18 +356,19 @@ BMI does not match their height and weight.
   refinement + `is_solution()` fix only, no active branching (Tier 2) yet --
   validate the mechanism end to end before tackling the branching-signal
   design above.
-- [ ] Incremental FE bounds: `FeatureEnsembles::bound` scans the reachable
-  leaves of every tree of a dirty ensemble, and `branch_tree` scans all FE
-  ensembles for every kept child whose main trees are all resolved
-  (`SearchImpl::split_derived_if_unrealizable_`). Pointer-style
-  sorted min/max leaf pointers per FE tree would make this incremental; this
-  is the next bottleneck with the incremental heuristic once FE ensembles are
-  large.
+- [ ] Incremental derived-feature bounds: `DerivedFeatures::bound` scans the
+  reachable leaves of every tree of a dirty ensemble, and `expansion_tree`
+  scans all derived features for every popped state whose main trees are all
+  resolved (`SearchImpl::expansion_tree_`). Sorted min/max best leaves per
+  derived-feature tree, as in the incremental heuristic, would make this
+  incremental; this is the next bottleneck with the incremental heuristic
+  once the derived features' ensembles are large.
 - [ ] Not tested with the multiclass heuristic (MULTI_MAX_MAX_OUTPUT_DIFF):
-  tests/test_feature_ensembles.py covers basic and pointer only. The
+  tests/test_derived_features.py covers basic and incremental only. The
   engine does the expansion, propagation and realizability for every
   heuristic (search.cpp), so the multiclass heuristic shares that code,
-  but its scoring of FE-refined boxes is unchecked against a brute force.
+  but its scoring of boxes refined by derived features is unchecked
+  against a brute force.
 - [ ] Revisit CASE2 (constraint-encoding supporting ensembles) once CASE1
   lands -- expected to differ mainly in what "resolved" means (predicate
   satisfaction vs. bound realizability) and in solution semantics (gating

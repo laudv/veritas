@@ -12,7 +12,7 @@ except ModuleNotFoundError:
     MATPLOTLIB = False
 
 import veritas
-from veritas import AddTree, AddTreeType, Config, FeatureEnsemble, HeuristicType, Interval, StopReason, VeritasRobustnessSearch
+from veritas import AddTree, AddTreeType, Config, DerivedFeature, HeuristicType, Interval, StopReason, VeritasRobustnessSearch
 
 BPATH = os.path.dirname(__file__)
 
@@ -282,9 +282,9 @@ class TestSearch(unittest.TestCase):
         at.set_base_score(0, float("nan"))
         with self.assertRaisesRegex(ValueError, "base score is not finite"):
             config.get_search(at)
-        fe = FeatureEnsemble(stump(float("inf")), 1)
-        with self.assertRaisesRegex(ValueError, "a feature ensemble"):
-            config.get_search(stump(2.0), [], [fe])
+        d = DerivedFeature(stump(float("inf")), 1)
+        with self.assertRaisesRegex(ValueError, "a derived feature"):
+            config.get_search(stump(2.0), [], [d])
 
     def test_img_multiclass_invalidate(self):
         img, X, y, yc, _ = get_img_data()
@@ -303,7 +303,7 @@ class TestSearch(unittest.TestCase):
         print(f"class=0, {done}", end="")
         print(f", time {search.time_since_start():.3f}", end="")
         print(f", #ignored {search.stats.num_states_ignored}", end="")
-        print(f", #update_score_fails {search.stats.num_update_scores_fails}", end="")
+        print(f", #update_score_fails {search.stats.num_heuristic_rejects}", end="")
         print(f", #steps {search.stats.num_steps}", end="")
         print(f", #sols {search.num_solutions()}")
 

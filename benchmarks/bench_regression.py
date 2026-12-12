@@ -33,7 +33,7 @@ from sklearn.ensemble import RandomForestRegressor
 from xgboost import XGBRegressor
 
 import veritas
-from veritas import Config, FeatureEnsemble, HeuristicType, Interval
+from veritas import Config, DerivedFeature, HeuristicType, Interval
 
 DETERMINISTIC = ["steps", "solutions", "output", "status"]
 
@@ -84,16 +84,16 @@ def models():
     M = XGBRegressor(n_estimators=100, max_depth=5, learning_rate=0.1,
                      tree_method="hist", random_state=0).fit(Xe, y)
     yield "derived", veritas.get_addtree(M, silent=True), \
-        [FeatureEnsemble(E_at, 10)], X
+        [DerivedFeature(E_at, 10)], X
 
 
-def run_once(at, fes, box, h, eps, partial, threshold, max_steps):
+def run_once(at, derived, box, h, eps, partial, threshold, max_steps):
     config = Config(h)
     config.focal_eps = eps
     config.partial_expansion = partial
     if threshold is not None:
         config.ignore_state_when_worse_than = threshold
-    s = config.get_search(at, box, fes)
+    s = config.get_search(at, box, derived)
     root = s.current_bounds().top_of_open
     t0 = time.perf_counter()
     status = "opt"
@@ -117,7 +117,7 @@ def run_once(at, fes, box, h, eps, partial, threshold, max_steps):
 def run_all(args):
     rows = []
     rng = np.random.default_rng(1)
-    for name, at, fes, X in models():
+    for name, at, derived, X in models():
         points = X[rng.choice(len(X), args.points, replace=False)]
         for p, x in enumerate(points):
             box = [(i, Interval(v - args.radius, v + args.radius))
@@ -127,7 +127,7 @@ def run_all(args):
                 for sname, (hs, eps, partial, cut) in SETTINGS.items():
                     if cut and threshold is None:
                         continue  # the incremental search found no solution
-                    rs = [run_once(at, fes, box, hs[d], eps, partial,
+                    rs = [run_once(at, derived, box, hs[d], eps, partial,
                                    threshold if cut else None,
                                    args.max_steps)
                           for _ in range(args.repeats)]

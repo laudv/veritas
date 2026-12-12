@@ -628,7 +628,7 @@ static int compare_lockstep(const AddTree& at, HeuristicType basic_h,
             && close(a.atleast, b.atleast, tol)
             && basic->num_solutions() == other->num_solutions()
             && sa.num_states_ignored == sb.num_states_ignored
-            && sa.num_update_scores_fails == sb.num_update_scores_fails);
+            && sa.num_heuristic_rejects == sb.num_heuristic_rejects);
         if (!same_popped || !same_counts) {
             std::cout << "  " << label << " DIVERGED at step " << steps
                 << ": popped " << a0.top_of_open << " vs " << b0.top_of_open
@@ -638,8 +638,8 @@ static int compare_lockstep(const AddTree& at, HeuristicType basic_h,
                 << " vs " << other->num_solutions()
                 << ", ignored " << sa.num_states_ignored
                 << " vs " << sb.num_states_ignored
-                << ", fails " << sa.num_update_scores_fails
-                << " vs " << sb.num_update_scores_fails << std::endl;
+                << ", fails " << sa.num_heuristic_rejects
+                << " vs " << sb.num_heuristic_rejects << std::endl;
             result = 0;
             break;
         }

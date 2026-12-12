@@ -76,9 +76,9 @@ struct IncrementalOutputState : OutputState {
  * score_child fill `payload()`, and SearchImpl stores it next to the
  * state's box, under the same `Config::max_memory` budget.
  *
- * FE ensembles (see the file doc): the engine propagates the child's box
- * before score_child, so the propagated engineered-feature intervals are in
- * `box.changes()`, and the main trees whose thresholds on an engineered
+ * Derived features (see heuristic.hpp): the engine propagates the child's
+ * box before score_child, so the propagated derived-feature intervals are
+ * in `box.changes()`, and the main trees whose thresholds on a derived
  * feature they crossed are updated like for any other refinement.
  * Realizability is the engine's: expansion_tree returns -1 when all main
  * trees are resolved.

@@ -5,12 +5,11 @@
  *
  * Expanding a state generates one child per leaf of the expansion tree that
  * overlaps the state's box. Every child's box is the parent's box refined by
- * the intervals of its leaf (and, with feature ensembles, by the bounds of
- * the engineered features that FeatureEnsembles::propagate derives from
- * them). A BoxWorkspace holds the parent's flat box and one child flat box:
- * the child is refined for one child at a time, scored, and restored to the
- * parent before the next child. The refinements are recorded (`changes()`), so
- * that
+ * the intervals of its leaf (and, with derived features, by their bounds,
+ * which DerivedFeatures::propagate derives from them). A BoxWorkspace holds
+ * the parent's flat box and one child flat box: the child is refined for one
+ * child at a time, scored, and restored to the parent before the next child.
+ * The refinements are recorded (`changes()`), so that
  *
  * - restoring the child only rewrites the features that changed;
  * - an incremental heuristic knows which features changed, and from which
@@ -66,8 +65,8 @@ public:
      * which they were made: one per `refine` that narrowed the child's
      * interval (a feature can appear more than once, with `to` the interval
      * after that refine). For a child, these are first the intervals of its
-     * leaf (`apply`), then the engineered-feature intervals that
-     * FeatureEnsembles::propagate narrowed. `from` is always the parent's
+     * leaf (`apply`), then the derived-feature intervals that
+     * DerivedFeatures::propagate narrowed. `from` is always the parent's
      * interval. Valid until the next refine, apply or restore.
      */
     std::span<const Refinement> changes() const { return changes_; }
