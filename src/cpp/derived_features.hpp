@@ -268,10 +268,10 @@ private:
                     continue;
                 }
                 const LtSplitFp& s = tree.get_split(n);
-                IntervalFp d = interval(box, s.feat_id);
-                if (d.hi > s.split_value) // as in LeafIter::next
+                IntervalFp ival = interval(box, s.feat_id);
+                if (ival.hi > s.split_value) // as in LeafIter::next
                     stack_.push_back(tree.right(n));
-                if (d.lo < s.split_value)
+                if (ival.lo < s.split_value)
                     stack_.push_back(tree.left(n));
             }
             b.lo += mn;
