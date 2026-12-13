@@ -20,6 +20,8 @@ from veritas import Solution
 # features of a search (DerivedFeature), whose value follows from the
 # example's own features.
 #
+# \param eps A value above a domain moves to `hi - eps` (hi is exclusive),
+#            or to the midpoint of a domain narrower than eps.
 # \param featmap Mapping of feature ids, see FeatMap
 def get_closest_example(solution_or_box, example, eps, featmap=None):
     num_attributes = len(example)
@@ -54,7 +56,12 @@ def get_closest_example(solution_or_box, example, eps, featmap=None):
             dist_lo = abs(dom.lo - x)
             dist_hi = abs(x - dom.hi)
             if dist_lo > dist_hi:
-                closest[feat_id] = dom.hi - eps
+                # hi is exclusive: eps below it, or the midpoint of an
+                # interval narrower than eps
+                if dom.hi - eps >= dom.lo:
+                    closest[feat_id] = dom.hi - eps
+                else:
+                    closest[feat_id] = 0.5 * (dom.lo + dom.hi)
             else:
                 closest[feat_id] = dom.lo
 

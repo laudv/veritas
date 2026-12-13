@@ -252,6 +252,14 @@ class TestSearch(unittest.TestCase):
         at = AddTree.read(os.path.join(BPATH, "models/rf-img-multiclass.json"))
         self._do_img_multiclass(at, HType.MULTI_MAX_MAX_OUTPUT_DIFF, "max", "max")
 
+    def test_closest_example_narrow_interval(self):
+        """A value above an interval narrower than eps moves into it, not
+        to hi - eps below it."""
+        box = {0: Interval(0.394659, 0.394663), 1: Interval(0.0, 1.0)}
+        ex = veritas.get_closest_example(box, np.array([0.5, 2.0]), 1e-4)
+        self.assertTrue(box[0].lo <= ex[0] < box[0].hi)
+        self.assertEqual(ex[1], 1.0 - 1e-4)
+
     def test_multiclass_needs_two_leaf_values(self):
         # With one leaf value there is no margin to maximize: the heuristic
         # used to report a wrong OPTIMAL solution without splitting.
