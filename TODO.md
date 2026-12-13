@@ -363,6 +363,13 @@ BMI does not match their height and weight.
   derived-feature tree, as in the incremental heuristic, would make this
   incremental; this is the next bottleneck with the incremental heuristic
   once the derived features' ensembles are large.
+- [ ] Use cases that need new features: tests/test_derived_feature_uses.py
+  lists queries that work today (a copy of the main ensemble as a derived
+  feature) and, as skipped tests, those that do not: `objective_feat_id`
+  (the main ensemble defines a feature, and its interval caps the open
+  score), caps from another model's splits on the objective (needs its
+  trees expanded early, or backward propagation), a clipped objective
+  `min(M(x), cap(age))`, and `contrast_searches(derived_features=)`.
 - [ ] Not tested with the multiclass heuristic (MULTI_MAX_MAX_OUTPUT_DIFF):
   tests/test_derived_features.py covers basic and incremental only. The
   engine does the expansion, propagation and realizability for every
