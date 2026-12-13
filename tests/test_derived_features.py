@@ -374,6 +374,19 @@ class TestDerivedFeaturesSmall(unittest.TestCase):
             s, _ = run_search(M, [], h)
             self.assertEqual(s.get_solution(0).output, 110.0)  # e free
 
+    def test_closest_example(self):
+        """get_closest_example skips the derived feature in a solution box
+        and returns an input with the solution's output."""
+        E = self.stump(0, 5.0, 1.0, 3.0)
+        M = self.stump(1, 2.0, 0.0, 10.0)
+        s, _ = run_search(M, [(E, 1)], HeuristicType.MAX_OUTPUT)
+        sol = s.get_solution(0)
+        self.assertIn(1, sol.box())
+        x = veritas.get_closest_example(sol, np.array([0.0]), 1e-5)
+        self.assertEqual(x.shape, (1,))
+        e = E.eval(x.reshape(1, -1))[0, 0]
+        self.assertEqual(M.eval(np.array([[x[0], e]]))[0, 0], sol.output)
+
     def test_infeasible_prune_box(self):
         """E's outputs lie in [1, 3]: a prune box with e >= 4 is empty."""
         E = self.stump(0, 5.0, 1.0, 3.0)

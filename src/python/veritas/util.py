@@ -16,6 +16,10 @@ from veritas import Solution
 #
 # Take `example = np.zeros(num_attributes)` if you just want an example.
 #
+# Box features that the example does not have are skipped: the derived
+# features of a search (DerivedFeature), whose value follows from the
+# example's own features.
+#
 # \param featmap Mapping of feature ids, see FeatMap
 def get_closest_example(solution_or_box, example, eps, featmap=None):
     num_attributes = len(example)
@@ -40,6 +44,8 @@ def get_closest_example(solution_or_box, example, eps, featmap=None):
         raise ValueError("invalid first argument")
 
     for index, dom in box.items():
+        if index not in featmap:
+            continue  # a derived feature: not part of the example
         for feat_id in featmap[index]:
             x = example[feat_id]
             if dom.lo <= x and x < dom.hi:
