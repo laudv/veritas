@@ -14,22 +14,24 @@
 #     git clone --recurse-submodules https://github.com/laudv/veritas.git
 #
 # --push  uploads the working tree over that clone: sources, the benchmark
-#         scripts and the prepared models in build/robustness/models. The
-#         .git folders and the submodules in lib/ stay local: the clone has
-#         its own history, from which build_version.sh exports revisions
-#         (git fetch there for newer commits), and its own submodules (git
-#         submodule update there if a commit changes them). Build outputs, virtual environments (venv, .venv,
-#         .nox), the 2021 data and pickles (tests/data, tests/experiments;
-#         already converted) and local files (paper/, scratch/, .claude/,
-#         CLAUDE.md) stay local too.
-# --pull  downloads build/robustness/results and the job logs
-#         (build/robustness/*joblog*.txt).
+#         scripts and the prepared models in build/robustness/models and
+#         build/multiclass/models. The .git folders and the submodules in
+#         lib/ stay local: the clone has its own history, from which
+#         build_version.sh exports revisions (git fetch there for newer
+#         commits), and its own submodules (git submodule update there if a
+#         commit changes them). Build outputs, virtual environments (venv,
+#         .venv, .nox), the 2021 data and pickles (tests/data,
+#         tests/experiments; already converted) and local files (paper/,
+#         scratch/, .claude/, CLAUDE.md) stay local too.
+# --pull  downloads the results and the job logs of both benchmarks:
+#         build/robustness/results, build/multiclass/results and
+#         build/{robustness,multiclass}/*joblog*.txt.
 #
 # Neither direction deletes files at the destination.
 set -euo pipefail
 
 usage() {
-    sed -n '2,28p' "$0"
+    sed -n '2,30p' "$0"
     exit 1
 }
 
@@ -72,6 +74,8 @@ case $MODE in
             --filter='+ /build/' \
             --filter='+ /build/robustness/' \
             --filter='+ /build/robustness/models/***' \
+            --filter='+ /build/multiclass/' \
+            --filter='+ /build/multiclass/models/***' \
             --filter='- /build/**' \
             --filter='- /build_*/' \
             --filter='- /manual_build*/' \
@@ -94,12 +98,16 @@ case $MODE in
             "$ROOT/" "$REMOTE/"
         ;;
     --pull)
-        mkdir -p "$ROOT/build/robustness"
+        mkdir -p "$ROOT/build"
         rsync "${RSYNC_OPTS[@]}" \
-            --filter='+ results/***' \
-            --filter='+ *joblog*.txt' \
+            --filter='+ /robustness/' \
+            --filter='+ /robustness/results/***' \
+            --filter='+ /robustness/*joblog*.txt' \
+            --filter='+ /multiclass/' \
+            --filter='+ /multiclass/results/***' \
+            --filter='+ /multiclass/*joblog*.txt' \
             --filter='- *' \
-            "$REMOTE/build/robustness/" "$ROOT/build/robustness/"
+            "$REMOTE/build/" "$ROOT/build/"
         ;;
     *) usage ;;
 esac
