@@ -129,9 +129,39 @@ int test_memory_partial() {
     return result;
 }
 
+/**
+ * step_for returns OUT_OF_MEMORY even when its time is also up: with a time
+ * limit of 0, every call runs one batch of steps and its time is up after
+ * it.
+ */
+int test_memory_step_for() {
+    AddTree at = read_addtree("rf-img-multiclass.json");
+
+    Config config(HeuristicType::MULTI_MAX_MAX_OUTPUT_DIFF);
+    config.max_memory = 128 * 1024;
+    config.memory_min_block_size = 16 * 1024;
+    config.stop_when_optimal = false;
+    auto search = config.get_search(at, {});
+
+    StopReason done = StopReason::OUT_OF_TIME;
+    bool threw = false;
+    try {
+        while (done == StopReason::OUT_OF_TIME)
+            done = search->step_for(0.0, 100);
+    } catch (const std::runtime_error&) {
+        threw = true; // a hidden OUT_OF_MEMORY, then a step after it
+    }
+
+    std::cout << "  step_for: " << done << (threw ? ", threw" : "") << std::endl;
+    bool result = !threw && done == StopReason::OUT_OF_MEMORY;
+    std::cout << "test_memory_step_for " << result << std::endl;
+    return result;
+}
+
 int main_memory() {
     int result = 1
         && test_memory1()
+        && test_memory_step_for()
         && test_memory_incremental()
         && test_memory_partial()
         ;

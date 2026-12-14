@@ -242,16 +242,17 @@ public:
     StopReason step_for(double num_seconds, size_t num_steps) override {
         double start = time_since_start();
         size_t num_sols_at_start = num_solutions();
-        StopReason reason = StopReason::NONE;
 
-        while (reason == StopReason::NONE) {
-            reason = steps_(num_steps, num_sols_at_start);
+        while (true) {
+            // a reason of the last steps (e.g. OUT_OF_MEMORY) takes
+            // precedence over OUT_OF_TIME
+            StopReason reason = steps_(num_steps, num_sols_at_start);
+            if (reason != StopReason::NONE)
+                return reason;
             double dur = time_since_start() - start;
             if (dur >= num_seconds)
                 return StopReason::OUT_OF_TIME;
         }
-
-        return reason;
     }
 
     size_t num_open() const override {
