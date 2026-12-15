@@ -14,7 +14,8 @@ differences.
 | `prepare_models.py` | trains the 42 models, selects the examples, writes `build/multiclass/models` |
 | `run.py` | runs the queries of one model, method and configuration |
 | `make_commands.py` | writes the `run.py` commands for GNU parallel |
-| `compare.py` | summarizes the results |
+| `compare.py` | summarizes the results per model |
+| `peek.py` | summarizes the results per model kind and tier, on the queries every configuration answered without a tie |
 
 The versions are built with `benchmarks/robustness/build_version.sh`, and
 `benchmarks/robustness/remote.sh` copies the models to a remote machine and

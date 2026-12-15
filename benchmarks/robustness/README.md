@@ -21,6 +21,7 @@ certified lower bound and the time.
 | `run.py` | the experiment for one dataset, for the Veritas in `VERITAS_PKG` |
 | `make_commands.py` | the `run.py` invocations of the experiment or the query benchmark, for GNU parallel |
 | `compare.py` | Table 1 style comparison of runs |
+| `full.py` | summary of a full run per dataset: lower bounds, examples found and gaps over all budgets and configurations |
 | `remote.sh` | rsync the repository to a remote machine (`--push`) and the results back (`--pull`) |
 
 Everything is written below `build/` (not tracked).
