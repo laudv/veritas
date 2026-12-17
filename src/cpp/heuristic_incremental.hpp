@@ -18,9 +18,11 @@
 #include "box_workspace.hpp"
 #include "heuristic.hpp"
 #include "interval.hpp"
+#include "leafiter.hpp"
 #include "search.hpp" // Config
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -144,14 +146,21 @@ struct IncrementalOutputHeuristic {
         std::vector<uint32_t> affected_trees;
     } scratch_;
 
-    IncrementalOutputHeuristic()
+    LeafIter<TreeFp> leafiter_; // used by expansion_score
+
+    /** See Config::expansion_tree_choice. */
+    const ExpansionTreeChoice expansion_tree_choice;
+
+    explicit IncrementalOutputHeuristic(ExpansionTreeChoice choice)
         : open_isworse{}
         , focal_isworse{}
+        , leafiter_{}
+        , expansion_tree_choice{choice}
     {}
 
-    static std::shared_ptr<SelfT> create(const Config& /*conf*/,
+    static std::shared_ptr<SelfT> create(const Config& conf,
                                          const AddTree& /*at*/) {
-        return std::make_shared<SelfT>();
+        return std::make_shared<SelfT>(conf.expansion_tree_choice);
     }
 
     /**
@@ -345,28 +354,80 @@ struct IncrementalOutputHeuristic {
     }
 
     /**
-     * The unresolved main tree with the best bound in `state` (the first in
-     * tree order on ties), or -1 if all are resolved; a residual's
-     * `residual_tree`. Called when the state is popped: O(T), from its
-     * stored best leaves.
+     * The unresolved main tree with the largest score of
+     * `expansion_tree_choice` (the first in tree order on ties), or -1 if all
+     * are resolved; a residual's `residual_tree`. Called when the state is
+     * popped, with its flat box.
      */
-    int expansion_tree(const State& state) const {
+    int expansion_tree(const AddTreeFp& at, const State& state,
+                       const FlatBoxFp& flatbox) {
         if (state.residual_tree != -1)
             return state.residual_tree;
-        using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
-        FloatT best_of_best = OrdLim::worst(open_isworse);
+        FloatT largest = -std::numeric_limits<FloatT>::infinity();
         int best_tree = -1;
         for (size_t i = 0; i < trees_.size(); ++i) {
             LeafRank p = state.payload.begin[i];
             if (p == RESOLVED)
                 continue;
-            FloatT best = values_[trees_[i].leaf_offset + p];
-            if (open_isworse(best_of_best, best)) {
-                best_of_best = best;
+            FloatT score = expansion_score(at[i], trees_[i], p, flatbox,
+                                           largest);
+            if (score > largest) {
+                largest = score;
                 best_tree = static_cast<int>(i);
             }
         }
         return best_tree;
+    }
+
+    /**
+     * The score of an unresolved tree with best leaf `k`, see "Choice of the
+     * main tree" in heuristic.hpp. The second best leaf is the next leaf
+     * after k, in sorted order, that overlaps `flatbox`. The mean needs all
+     * reachable leaves: a LeafIter skips unreachable subtrees, which a scan of
+     * the sorted leaves cannot.
+     *
+     * Only a score larger than `largest`, the largest score of the trees
+     * before this one, matters. The gap and the mean drop are at most the
+     * distance from leaf k to the tree's worst leaf, reachable or not, which
+     * needs no search for leaves. If that shows that the score is not larger,
+     * the rest of the work is skipped and -infinity returned.
+     */
+    FloatT expansion_score(const TreeFp& tree, const TreeInfo& info, size_t k,
+                           const FlatBoxFp& flatbox, FloatT largest) {
+        constexpr FloatT SKIP = -std::numeric_limits<FloatT>::infinity();
+        const FloatT *values = values_.data() + info.leaf_offset;
+        FloatT best = values[k];
+        if (expansion_tree_choice == ExpansionTreeChoice::BEST_LEAF)
+            return open_isworse(0.0, 1.0) ? best : -best;
+
+        bool times_mean
+            = expansion_tree_choice == ExpansionTreeChoice::GAP_TIMES_MEAN;
+        FloatT max_drop = std::abs(best - values[info.num_leaves - 1]);
+        if ((times_mean ? max_drop * max_drop : max_drop) <= largest)
+            return SKIP;
+
+        size_t j = k + 1;
+        while (j < info.num_leaves
+                && !leaf_overlaps(info.leaf_offset + j, flatbox))
+            ++j;
+        if (j == info.num_leaves) // an unresolved tree has >= 2 leaves
+            throw std::logic_error("expansion_score: no second leaf");
+        FloatT gap = std::abs(best - values[j]);
+        if (!times_mean)
+            return gap;
+        if (gap * max_drop <= largest)
+            return SKIP;
+
+        // As in BasicOutputHeuristic::update_scores, in the same order
+        FloatT sum = 0.0;
+        int num_leaves = 0;
+        leafiter_.use_flatbox(flatbox);
+        leafiter_.setup_tree(tree);
+        for (NodeId n = leafiter_.next(); n != -1; n = leafiter_.next()) {
+            sum += tree.leaf_value(n, 0);
+            ++num_leaves;
+        }
+        return gap * std::abs(best - sum / num_leaves);
     }
 
     void prepare(const AddTreeFp& at) { build_tables(at); }

@@ -37,8 +37,9 @@
  *   `leaf` is the leaf whose box refined the child (see ExpansionLeaf). False
  *   drops the child (counted in `stats.num_heuristic_rejects`).
  *
- * - `int expansion_tree(const State& s) const`: the main tree to expand the
- *   popped state `s` on, or -1, see "Expansion tree".
+ * - `int expansion_tree(at, const State& s, const FlatBoxFp& flatbox)`: the
+ *   main tree to expand the popped state `s`, with flat box `flatbox`, on, or
+ *   -1, see "Expansion tree".
  *
  * Optional members, which the engine uses if a heuristic has them:
  *
@@ -69,6 +70,26 @@
  * may instead choose while scoring and store the choice in its State (Basic,
  * Multi). A residual state of partial expansion keeps its parent's expansion
  * tree.
+ *
+ * Choice of the main tree (Config::expansion_tree_choice): the unresolved
+ * tree with the largest score is chosen. The scores use the values of the
+ * tree's reachable leaves:
+ *
+ * - the gap, the distance between the best and the second best value. Every
+ *   child but that of the best leaf has an open score at least the gap worse
+ *   than its parent's, before the other trees are even updated. A gap of 0
+ *   leaves two children at the parent's bound.
+ * - the mean drop, the mean distance from the best value to all values.
+ * - GAP_TIMES_MEAN (the default) is their product: large only if both are. The
+ *   gap alone does not see the leaves after the second, and the mean drop can
+ *   be large while the best two leaves tie.
+ * - BEST_LEAF, the best value itself, was the rule of v0.3.1. It says nothing
+ *   about how much an expansion improves the bound.
+ *
+ * None of them sees how much an expansion improves the bounds of the other
+ * trees. The choice changes the number of steps, not the optimum. Incremental
+ * supports all of them; Basic always uses GAP_TIMES_MEAN, computed in the same
+ * order so that the two choose the same tree, and Multi has its own rule.
  *
  * Flat boxes: the engine builds every flat box that it passes to a
  * heuristic (the root's, `box.parent()` and `box.child()`) as the prune box

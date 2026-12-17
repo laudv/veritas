@@ -160,6 +160,10 @@ public:
             const Heuristic& h, ExpansionLeaf l) {
         h.leaf_box(l);
     };
+    static constexpr bool HAS_EXPANSION_TREE_CHOICE = requires(
+            const Heuristic& h) {
+        h.expansion_tree_choice;
+    };
     static constexpr bool HAS_EXPAND_PARTIAL = requires(
             Heuristic& h, const State& s, int tree, const BoxWorkspace& b,
             ExpansionSink& sink) {
@@ -221,6 +225,10 @@ public:
         if (config.partial_expansion && !HAS_EXPAND_PARTIAL)
             throw std::runtime_error(
                 "partial_expansion needs MAX/MIN_INCREMENTAL_OUTPUT");
+        if (config.expansion_tree_choice != ExpansionTreeChoice::GAP_TIMES_MEAN
+                && !HAS_EXPANSION_TREE_CHOICE)
+            throw std::runtime_error(
+                "expansion_tree_choice needs MAX/MIN_INCREMENTAL_OUTPUT");
         init_();
     }
 
@@ -446,7 +454,7 @@ private:
      * the state is a solution (see "Expansion tree" in heuristic.hpp).
      */
     int expansion_tree_(const State& state) {
-        int tree = heuristic->expansion_tree(state);
+        int tree = heuristic->expansion_tree(atfp_, state, box_.parent());
         if (tree != -1 || derived_.empty())
             return tree;
         int g = derived_.expansion_tree(box_.parent());

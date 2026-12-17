@@ -64,7 +64,7 @@ struct BasicOutputHeuristic {
                        State &state) {
 
         using OrdLim = OrdLimit<FloatT, OpenIsWorseT>;
-        FloatT best_of_best = OrdLim::worst(open_isworse);
+        FloatT largest_score = -1.0; // a score is >= 0
 
         state.gscore = at.base_score(0);
         state.hscore = 0.0;
@@ -74,14 +74,23 @@ struct BasicOutputHeuristic {
         leafiter.use_flatbox(flatbox);
         for (size_t tree_index = 0; tree_index < at.size(); ++tree_index) {
             FloatT best = OrdLim::worst(open_isworse);
+            FloatT second = best; // second best, equal to best on a tie
             const auto& t = at[tree_index];
             leafiter.setup_tree(t);
             int num_leaves = 0;
+            FloatT sum = 0.0; // of the leaf values
             NodeId leaf_id = leafiter.next();
             for (NodeId i = leaf_id; i != -1; i = leafiter.next()) {
                 ++num_leaves;
                 leaf_id = i; // store the last valid leaf_id (avoid -1)
-                best = std::max(t.leaf_value(leaf_id, 0), best, open_isworse);
+                FloatT value = t.leaf_value(leaf_id, 0);
+                sum += value;
+                if (open_isworse(best, value)) {
+                    second = best;
+                    best = value;
+                } else {
+                    second = std::max(second, value, open_isworse);
+                }
             }
 #ifdef VERITAS_SANITY_CHECKS
             if (leaf_id == -1)
@@ -89,8 +98,10 @@ struct BasicOutputHeuristic {
 #endif
             if (num_leaves > 1) { // multiple leaves reachable still
                 state.hscore += best;
-                if (open_isworse(best_of_best, best)) {
-                    best_of_best = best;
+                FloatT score = std::abs(best - second)
+                    * std::abs(best - sum / num_leaves);
+                if (score > largest_score) {
+                    largest_score = score;
                     state.expansion_tree = static_cast<int>(tree_index);
                 }
             } else {
@@ -116,8 +127,10 @@ struct BasicOutputHeuristic {
         return update_scores(at, flatbox, root);
     }
 
-    /** The main tree chosen by update_scores: its best bound. */
-    int expansion_tree(const State& state) const {
+    /** The main tree chosen by update_scores, with
+     * ExpansionTreeChoice::GAP_TIMES_MEAN. */
+    int expansion_tree(const AddTreeFp& /*at*/, const State& state,
+                       const FlatBoxFp& /*flatbox*/) const {
         return state.expansion_tree;
     }
 
@@ -274,7 +287,8 @@ struct MultiOutputHeuristic {
     }
 
     /** The main tree chosen by update_scores. */
-    int expansion_tree(const State& state) const {
+    int expansion_tree(const AddTreeFp& /*at*/, const State& state,
+                       const FlatBoxFp& /*flatbox*/) const {
         return state.expansion_tree;
     }
 

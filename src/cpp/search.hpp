@@ -35,6 +35,22 @@ enum class HeuristicType {
     MULTI_MAX_MAX_OUTPUT_DIFF,
 };
 
+/**
+ * How the main tree to expand a state on is chosen. Scores use the values of
+ * the tree's leaves that are reachable in the state's box; the unresolved tree
+ * with the largest score is chosen. See "Choice of the main tree" in
+ * heuristic.hpp.
+ */
+enum class ExpansionTreeChoice {
+    /** The gap times the mean drop: the mean distance from the best leaf to
+     * the reachable leaves. */
+    GAP_TIMES_MEAN,
+    /** The gap between the best and the second best leaf. */
+    GAP,
+    /** The best leaf, the choice of v0.3.1. */
+    BEST_LEAF,
+};
+
 class Search; // forward decl for Config
 
 struct Config {
@@ -100,6 +116,15 @@ struct Config {
      * than once. Off by default; the other heuristics throw when it is set.
      */
     bool partial_expansion = false;
+
+    /**
+     * [MAX/MIN_INCREMENTAL_OUTPUT only] How the tree to expand a state on is
+     * chosen. It changes the number of steps, not the optimum. The other
+     * heuristics throw when it is not the default: MAX/MIN_OUTPUT always use
+     * GAP_TIMES_MEAN, and MULTI_MAX_MAX_OUTPUT_DIFF has its own rule.
+     */
+    ExpansionTreeChoice expansion_tree_choice
+        = ExpansionTreeChoice::GAP_TIMES_MEAN;
 
     /**
      * Stop Search::steps(..) and Search::step_for(..) when this number of solutions

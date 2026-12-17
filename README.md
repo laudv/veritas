@@ -347,7 +347,8 @@ Minimum with feature0 in [3, 5]
   of every tree for every state.
 - `MAX_INCREMENTAL_OUTPUT` / `MIN_INCREMENTAL_OUTPUT`: the same bounds,
   computed from the parent state for only the trees that changed. Faster,
-  and needed for `Config.partial_expansion`. Ties between states may be
+  and needed for `Config.partial_expansion` and
+  `Config.expansion_tree_choice`. Ties between states may be
   broken in another order than with `MAX_OUTPUT` / `MIN_OUTPUT`; the
   optimum is the same.
 - `MULTI_MAX_MAX_OUTPUT_DIFF`: for a multiclass ensemble, the largest

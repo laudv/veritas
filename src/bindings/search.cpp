@@ -162,6 +162,20 @@ void init_search(py::module &m) {
         .def_readonly("config", &Search::config, "The Config.")
         ; // Search
 
+    py::enum_<ExpansionTreeChoice>(m, "ExpansionTreeChoice", R"pbdoc(
+            How a search chooses the tree to expand a state on
+            (Config.expansion_tree_choice): the tree with the largest score,
+            computed from its leaves that are reachable in the state's box.
+        )pbdoc")
+        .value("GAP_TIMES_MEAN", ExpansionTreeChoice::GAP_TIMES_MEAN,
+               "The gap between the best and the second best leaf value, "
+               "times the mean distance from the best to all leaf values.")
+        .value("GAP", ExpansionTreeChoice::GAP,
+               "The gap between the best and the second best leaf value. "
+               "Cheaper per step, with more slow outliers.")
+        .value("BEST_LEAF", ExpansionTreeChoice::BEST_LEAF,
+               "The best leaf value, the choice of v0.3.1.");
+
     py::class_<Config>(m, "Config", R"pbdoc(
             The settings of a search. Set the fields, then call
             `get_search`.
@@ -188,6 +202,12 @@ void init_search(py::module &m) {
                        "MAX/MIN_INCREMENTAL_OUTPUT only: expand a state into "
                        "the children of its best leaves only, and put it "
                        "back on open for the rest (default False).")
+        .def_readwrite("expansion_tree_choice",
+                       &Config::expansion_tree_choice,
+                       "MAX/MIN_INCREMENTAL_OUTPUT only: how the tree to "
+                       "expand a state on is chosen (default "
+                       "GAP_TIMES_MEAN). Changes the number of steps, not "
+                       "the optimum.")
         .def_readwrite("stop_when_num_solutions_exceeds",
                        &Config::stop_when_num_solutions_exceeds,
                        "Stop when this many solutions were found.")

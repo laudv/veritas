@@ -12,7 +12,17 @@ except ModuleNotFoundError:
     MATPLOTLIB = False
 
 import veritas
-from veritas import AddTree, AddTreeType, Config, DerivedFeature, HeuristicType, Interval, StopReason, VeritasRobustnessSearch
+from veritas import (
+    AddTree,
+    AddTreeType,
+    Config,
+    DerivedFeature,
+    ExpansionTreeChoice,
+    HeuristicType,
+    Interval,
+    StopReason,
+    VeritasRobustnessSearch,
+)
 
 BPATH = os.path.dirname(__file__)
 
@@ -260,6 +270,32 @@ class TestSearch(unittest.TestCase):
         self.assertTrue(box[0].lo <= ex[0] < box[0].hi)
         self.assertEqual(ex[1], 1.0 - 1e-4)
 
+    def test_expansion_tree_choice(self):
+        """Every choice finds the optimum of the basic heuristic."""
+        at = AddTree.read(os.path.join(BPATH, "models", "xgb-img-multiclass.json")).make_singleclass(0)
+        choices = [ExpansionTreeChoice.GAP_TIMES_MEAN, ExpansionTreeChoice.GAP, ExpansionTreeChoice.BEST_LEAF]
+        self.assertEqual(Config(HeuristicType.MAX_INCREMENTAL_OUTPUT).expansion_tree_choice, choices[0])
+
+        def optimum(h, choice=choices[0], partial=False):
+            c = Config(h)
+            c.focal_eps = 1.0
+            c.partial_expansion = partial
+            c.expansion_tree_choice = choice
+            s = c.get_search(at)
+            self.assertEqual(s.steps(100_000), StopReason.OPTIMAL)
+            return s.get_solution(0).output
+
+        for d in ("MAX", "MIN"):
+            basic = getattr(HeuristicType, f"{d}_OUTPUT")
+            expected = optimum(basic)
+            for choice in choices:
+                for partial in (False, True):
+                    with self.subTest(d=d, choice=choice, partial=partial):
+                        out = optimum(getattr(HeuristicType, f"{d}_INCREMENTAL_OUTPUT"), choice, partial)
+                        self.assertAlmostEqual(out, expected, places=6)
+            with self.assertRaisesRegex(RuntimeError, "expansion_tree_choice"):
+                optimum(basic, ExpansionTreeChoice.GAP)
+
     def test_multiclass_needs_two_leaf_values(self):
         # With one leaf value there is no margin to maximize: the heuristic
         # used to report a wrong OPTIMAL solution without splitting.
@@ -282,6 +318,7 @@ class TestSearch(unittest.TestCase):
             t.set_leaf_value(t.left(t.root()), 0, 1.0)
             t.set_leaf_value(t.right(t.root()), 0, value)
             return at
+
         config = Config(HeuristicType.MAX_INCREMENTAL_OUTPUT)
         for v in (float("inf"), float("-inf"), float("nan")):
             with self.assertRaisesRegex(ValueError, "not finite"):
