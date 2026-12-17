@@ -11,7 +11,6 @@ import itertools
 import unittest
 
 import numpy as np
-
 import veritas
 from veritas import Config, DerivedFeature, HeuristicType, Interval, StopReason
 
@@ -35,8 +34,7 @@ def is_max(h):
 
 
 def train_xgb(cls, X, y, n_estimators, max_depth, seed):
-    m = cls(n_estimators=n_estimators, max_depth=max_depth, learning_rate=0.3,
-            random_state=seed, tree_method="hist")
+    m = cls(n_estimators=n_estimators, max_depth=max_depth, learning_rate=0.3, random_state=seed, tree_method="hist")
     m.fit(X, y)
     return veritas.get_addtree(m, silent=True)
 
@@ -235,10 +233,12 @@ class TestDerivedFeaturesRandom(unittest.TestCase):
                         self.assertAlmostEqual(s.get_solution(0).output, expected, places=9)
                         steps[(h, partial)] = s.stats.num_steps
                 # Basic and Incremental expand the same states.
-                self.assertEqual(steps[(HeuristicType.MAX_OUTPUT, False)],
-                                 steps[(HeuristicType.MAX_INCREMENTAL_OUTPUT, False)])
-                self.assertEqual(steps[(HeuristicType.MIN_OUTPUT, False)],
-                                 steps[(HeuristicType.MIN_INCREMENTAL_OUTPUT, False)])
+                self.assertEqual(
+                    steps[(HeuristicType.MAX_OUTPUT, False)], steps[(HeuristicType.MAX_INCREMENTAL_OUTPUT, False)]
+                )
+                self.assertEqual(
+                    steps[(HeuristicType.MIN_OUTPUT, False)], steps[(HeuristicType.MIN_INCREMENTAL_OUTPUT, False)]
+                )
 
     def test_lockstep(self):
         """Basic and Incremental compute the same bounds, so with derived
@@ -258,15 +258,16 @@ class TestDerivedFeaturesRandom(unittest.TestCase):
                 M, derived = self.models(seed, chain)
                 true_max, true_min = brute_force(M, derived, self.NUM_INPUTS, {})
                 for d in ("max", "min"):
-                    hb, hp = ((HeuristicType.MAX_OUTPUT, HeuristicType.MAX_INCREMENTAL_OUTPUT)
-                              if d == "max" else
-                              (HeuristicType.MIN_OUTPUT, HeuristicType.MIN_INCREMENTAL_OUTPUT))
+                    hb, hp = (
+                        (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_INCREMENTAL_OUTPUT)
+                        if d == "max"
+                        else (HeuristicType.MIN_OUTPUT, HeuristicType.MIN_INCREMENTAL_OUTPUT)
+                    )
                     opt = true_max if d == "max" else true_min
                     for eps in (1.0, 0.8):
                         for frac in (None, 0.5):
                             with self.subTest(seed=seed, chain=chain, d=d, eps=eps, frac=frac):
-                                num_cut_off += self.check_lockstep(
-                                        M, derived, hb, hp, eps, frac, opt)
+                                num_cut_off += self.check_lockstep(M, derived, hb, hp, eps, frac, opt)
         self.assertGreater(num_cut_off, 0)
 
     @staticmethod
@@ -308,19 +309,23 @@ class TestDerivedFeaturesRandom(unittest.TestCase):
             step += 1
             bb, bp = sb.current_bounds(), sp.current_bounds()
             tb, tp = sb.stats, sp.stats
-            state = (f"step {step}: {rb} vs {rp}, top {bb.top_of_open} vs "
-                     f"{bp.top_of_open}, sols {sb.num_solutions()} vs {sp.num_solutions()}")
+            state = (
+                f"step {step}: {rb} vs {rp}, top {bb.top_of_open} vs "
+                f"{bp.top_of_open}, sols {sb.num_solutions()} vs {sp.num_solutions()}"
+            )
             if both_running:
                 self.assertTrue(close(b0.top_of_open, p0.top_of_open), state)
-            in_tie = ((rb == NONE and close(bb.top_of_open, b0.top_of_open))
-                      or (rp == NONE and close(bp.top_of_open, p0.top_of_open)))
+            in_tie = (rb == NONE and close(bb.top_of_open, b0.top_of_open)) or (
+                rp == NONE and close(bp.top_of_open, p0.top_of_open)
+            )
             if not in_tie:
                 self.assertEqual(rb, rp, state)
                 self.assertTrue(close(bb.atleast, bp.atleast), state)
                 self.assertEqual(sb.num_solutions(), sp.num_solutions(), state)
                 self.assertEqual(tb.num_heuristic_rejects, tp.num_heuristic_rejects, state)
-                self.assertEqual(tb.num_states_ignored + tb.num_derived_infeasible,
-                                 tp.num_states_ignored + tp.num_derived_infeasible, state)
+                self.assertEqual(
+                    tb.num_states_ignored + tb.num_derived_infeasible, tp.num_states_ignored + tp.num_derived_infeasible, state
+                )
             self.assertEqual(tb.num_states_cut_off, 0)
         self.assertEqual(rb, rp)
         self.assertEqual(sb.num_solutions(), sp.num_solutions())

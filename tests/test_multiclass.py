@@ -5,9 +5,8 @@ per other class (veritas.contrast_searches)."""
 import unittest
 
 import numpy as np
-from sklearn.ensemble import RandomForestClassifier
-
 import veritas
+from sklearn.ensemble import RandomForestClassifier
 from veritas import Config, HeuristicType, StopReason
 
 NUM_CLASSES = 4
@@ -19,8 +18,7 @@ def model(seed):
     rng = np.random.default_rng(seed)
     X = rng.uniform(0, 1, (300, 2))
     y = rng.integers(0, NUM_CLASSES, 300)
-    rf = RandomForestClassifier(n_estimators=6, max_depth=3,
-                                random_state=seed).fit(X, y)
+    rf = RandomForestClassifier(n_estimators=6, max_depth=3, random_state=seed).fit(X, y)
     return veritas.get_addtree(rf, silent=True)
 
 
@@ -31,8 +29,7 @@ def brute_force(at):
     grids = []
     for f in range(2):
         t = sorted(splits.get(f, []))
-        grids.append([t[0] - 1] + [(a + b) / 2 for a, b in zip(t, t[1:])]
-                     + [t[-1] + 1] if t else [0.5])
+        grids.append([t[0] - 1] + [(a + b) / 2 for a, b in zip(t, t[1:])] + [t[-1] + 1] if t else [0.5])
     points = np.array(np.meshgrid(*grids)).reshape(2, -1).T
     return at.eval(points)
 

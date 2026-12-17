@@ -35,5 +35,4 @@ def contrast_searches(config, at, prune_box=None, cls=0):
         raise ValueError(f"cls {cls} is not a class of the AddTree")
     if prune_box is None:
         prune_box = []
-    return {c: config.get_search(at.contrast_classes(cls, c), prune_box)
-            for c in range(num_classes) if c != cls}
+    return {c: config.get_search(at.contrast_classes(cls, c), prune_box) for c in range(num_classes) if c != cls}
