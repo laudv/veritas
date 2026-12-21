@@ -23,6 +23,7 @@ certified lower bound and the time.
 | `compare.py` | Table 1 style comparison of runs |
 | `full.py` | summary of a full run per dataset: lower bounds, examples found and gaps over all budgets and configurations |
 | `remote.sh` | rsync the repository to a remote machine (`--push`) and the results back (`--pull`) |
+| `experiment.sh` | on the remote machine: generate and run the commands with results in `$PINAC_SCRATCH`, then copy them to `$PINAC_STORE` |
 
 Everything is written below `build/` (not tracked).
 
@@ -83,11 +84,31 @@ ssh host                                        # then, in path/to/veritas:
     git fetch
     benchmarks/robustness/build_version.sh v031 v0.3.1
     benchmarks/robustness/build_version.sh v1 <commit>
-    python benchmarks/robustness/make_commands.py > build/robustness/commands.txt
-    parallel --jobs <physical cores> --joblog build/robustness/joblog.txt \
-        --resume < build/robustness/commands.txt
+    export PINAC_SCRATCH=<fast local disk> PINAC_STORE=<network drive>
+    benchmarks/robustness/experiment.sh robustness main
 benchmarks/robustness/remote.sh --pull          # results, job logs
 ```
+
+`experiment.sh BENCHMARK NAME` (BENCHMARK is robustness or multiclass)
+writes `commands-NAME.txt`, runs it with GNU parallel (one job per physical
+core, `--jobs` to change), and has the jobs write their results to fast
+storage, `$PINAC_SCRATCH/BENCHMARK/results` (`--results results/focal` for
+another folder). When the jobs end, also if some failed, it copies
+`$PINAC_SCRATCH/BENCHMARK/` (commands file, `joblog-NAME.txt`, results) to
+`$PINAC_STORE/BENCHMARK/` on the network drive, without deleting anything.
+If `PINAC_STORE` is not set, it says so and skips the copy: the results
+stay in `$PINAC_SCRATCH`. It stops before running anything if
+`PINAC_SCRATCH` is unset or a folder is not writable. Options after `--` go to `make_commands.py`; `--dry-run`
+writes the commands file and stops. Running the same NAME again resumes
+from its joblog. The focal sweep:
+
+```sh
+benchmarks/robustness/experiment.sh robustness focal --results results/focal \
+    -- --configs focal-sweep --budgets 0.5,2,10 --datasets mnist,f-mnist,mnist2v6,webspam
+```
+
+`remote.sh --pull` fetches from `$PINAC_STORE` on the remote host, which is
+laid out like `build/`; set `PINAC_STORE` locally to the same path.
 
 `--dry-run` lists what would be copied. `build_version.sh` exports a commit
 from the remote clone's history, so the commit to benchmark must be pushed

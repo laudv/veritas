@@ -23,15 +23,20 @@
 #         .venv, .nox), the 2021 data and pickles (tests/data,
 #         tests/experiments; already converted) and local files (paper/,
 #         scratch/, .claude/, CLAUDE.md) stay local too.
-# --pull  downloads the results and the job logs of both benchmarks:
+# --pull  downloads the results and the job logs of both benchmarks into
 #         build/robustness/results, build/multiclass/results and
-#         build/{robustness,multiclass}/*joblog*.txt.
+#         build/{robustness,multiclass}/*joblog*.txt. On the remote host they
+#         are read from the folder PINAC_STORE, where experiment.sh copies
+#         them, laid out like build/ (robustness/results,
+#         multiclass/results, joblogs). Set PINAC_STORE here to the same
+#         path as on the remote (--pull stops if it is not set), or to
+#         <remote path>/build to pull from the clone.
 #
 # Neither direction deletes files at the destination.
 set -euo pipefail
 
 usage() {
-    sed -n '2,30p' "$0"
+    sed -n '2,35p' "$0"
     exit 1
 }
 
@@ -98,6 +103,11 @@ case $MODE in
             "$ROOT/" "$REMOTE/"
         ;;
     --pull)
+        if [ -z "${PINAC_STORE:-}" ]; then
+            echo "error: set PINAC_STORE to the results folder on the remote host, as set there for experiment.sh" >&2
+            exit 1
+        fi
+        RESULTS=${PINAC_STORE%/}
         mkdir -p "$ROOT/build"
         rsync "${RSYNC_OPTS[@]}" \
             --filter='+ /robustness/' \
@@ -107,7 +117,7 @@ case $MODE in
             --filter='+ /multiclass/results/***' \
             --filter='+ /multiclass/*joblog*.txt' \
             --filter='- *' \
-            "$REMOTE/build/" "$ROOT/build/"
+            "${REMOTE%%:*}:$RESULTS/" "$ROOT/build/"
         ;;
     *) usage ;;
 esac
