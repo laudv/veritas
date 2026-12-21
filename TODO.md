@@ -343,6 +343,8 @@ BMI does not match their height and weight.
   reachable-leaf set. Work out how to compute "relevant thresholds" per
   engineered feature cheaply and fold this into the existing `next_tree`
   candidate scoring (`best_of_best` in `OutputHeuristic::update_scores`).
+  Continued in "Choosing derived-feature trees early" below, which learns
+  the choice during the search; the test above is a cheap filter for it.
 - [x] Add a dependency-based dirty-check: only recompute an FE ensemble's
   bound for a new state when the refinement that created it actually
   touched a basis feature that ensemble reads (or the engineered feature
@@ -356,13 +358,8 @@ BMI does not match their height and weight.
   refinement + `is_solution()` fix only, no active branching (Tier 2) yet --
   validate the mechanism end to end before tackling the branching-signal
   design above.
-- [ ] Incremental derived-feature bounds: `DerivedFeatures::bound` scans the
-  reachable leaves of every tree of a dirty ensemble, and `expansion_tree`
-  scans all derived features for every popped state whose main trees are all
-  resolved (`SearchImpl::expansion_tree_`). Sorted min/max best leaves per
-  derived-feature tree, as in the incremental heuristic, would make this
-  incremental; this is the next bottleneck with the incremental heuristic
-  once the derived features' ensembles are large.
+- [ ] Incremental derived-feature bounds: step 5 of "Choosing derived-feature
+  trees early" below.
 - [ ] Use cases that need new features: tests/test_derived_feature_uses.py
   lists queries that work today (a copy of the main ensemble as a derived
   feature) and, as skipped tests, those that do not: `objective_feat_id`
@@ -380,3 +377,82 @@ BMI does not match their height and weight.
   lands -- expected to differ mainly in what "resolved" means (predicate
   satisfaction vs. bound realizability) and in solution semantics (gating
   vs. contributing a value), but reuse the same box-propagation mechanism.
+
+## Choosing derived-feature trees early
+
+Today `SearchImpl::expansion_tree_` picks a main tree as long as one is
+unresolved, and a derived-feature tree only after that. Goal: a better
+choice, with the derived-feature trees as candidates from the start. The
+target is the general case, where a second model reads or constrains the
+output of the main ensemble M (`test_cap_from_policy` in
+tests/test_derived_feature_uses.py), not only multiclass queries.
+
+What we know (December 2026; 140 targeted multiclass queries on XGBoost
+models with one output per tree, 30 s): expanding the ensemble with the
+smallest upper bound ("tightest bound") is not good enough.
+
+- Unsat: 1.25x fewer steps on average, but 1.1x slower. Most queries do not
+  change, a few need up to 48x fewer steps.
+- Sat: with best-first search it solves 51 of 79 queries, against 75 with
+  main trees first. With focal search (`focal_eps` 0.2, `max_focal_size` 32)
+  it is 62 against 76, and nearly all of the difference is one dataset,
+  sensorless. There, about 80% of the steps (best-first) go to derived-feature
+  trees, often without pruning anything.
+
+Steps 1-4 in order, one reviewed commit per step that changes the code.
+Step 5 can be done at any time.
+
+- [ ] 1. Test queries: a fixed set, rerun after every change, with both
+  best-first and focal search.
+  - A: the 140 multiclass queries above. Derived-feature trees are useless
+    on sensorless and help a lot on e.g. pendigits 0->5.
+  - B: maximize `f_t`, with `f_t - f_c > 0` for every other class c as
+    constraints: no threshold on the objective.
+  - C: maximize M such that a second model P, which reads M's output, gives
+    a required answer. P is trained on the input features plus M's output.
+
+  Done when the results of today's code are recorded (C with a copy of M as
+  a derived feature).
+- [ ] 2. `objective_feat_id`: M's output becomes a feature that other models
+  can read, without a copy of M. The upper end of its interval in a state's
+  box caps the state's open score. Without the cap, expanding P's trees has
+  no visible effect on the bound, so no rule can learn that it helps.
+
+  Done when `test_objective_feat_id` and `test_cap_from_prune_box` pass.
+- [ ] 3. Is there anything to gain? Measure with lookahead, in a prototype
+  only: try several trees on a popped state, score all their children, and
+  expand the tree that leaves the least work (few children, with bounds well
+  below the parent's). Too slow to ship, but it shows what a good choice
+  could achieve. Compare main trees only with main and derived-feature trees.
+
+  Go if the derived-feature trees clearly save steps on B and C; otherwise
+  stop here.
+- [ ] 4. Learn from the search itself (pseudocosts): after each expansion the
+  children's bounds are known, so record how well it worked, and prefer what
+  worked well.
+  - One record per ensemble, not per tree: a multiclass query has about 200
+    main trees and up to 1800 derived-feature trees, too many to try. Refine
+    this only if it turns out to be too coarse.
+  - Choose the ensemble with the best record, and now and then a random one.
+    That costs little: expanding any unresolved tree is correct and makes
+    progress, where a lookahead trial is thrown away. Fixed seed, so that
+    runs are reproducible.
+  - Choose the tree within the ensemble by gap times mean drop, as for the
+    main trees (`ExpansionTreeChoice::GAP_TIMES_MEAN`).
+  - To decide: how to turn the children's bounds into one number, with and
+    without a threshold on the objective.
+
+  Done when it gets a good part of the gain of step 3, is faster in time, and
+  solves about as many sat queries as main trees first (sensorless);
+  `test_cap_from_policy` passes.
+- [ ] 5. Cheaper derived-feature bounds: when a child changes a feature that a
+  derived feature reads, `DerivedFeatures::bound` walks all trees of that
+  ensemble again, for every child.
+  - When a state is popped, walk the trees once and remember the smallest
+    and largest reachable leaf value of each tree.
+  - For a child, walk only the trees with a split that its box crossed.
+  - Sum the values in the same order as now: `bound` relies on that order to
+    be exact, and the steps stay identical.
+
+  This stores nothing extra per state. Done when the steps are unchanged and
+  the time goes down.
