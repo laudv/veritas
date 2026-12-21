@@ -70,6 +70,13 @@ for eps in (0.2, 0.5):
     for size in (8, 16, 32):
         CONFIGS[f"v1inc-e{eps:g}-s{size}"] = ("v1", "MAX_INCREMENTAL_OUTPUT", eps, size)
         FOCAL_SWEEP.append(f"v1inc-e{eps:g}-s{size}")
+# v1gm: the first version with ExpansionTreeChoice.GAP_TIMES_MEAN, compared with
+# v1inc-best of the main run and v1inc-e0.2-s32 of the focal sweep.
+# v031check-best repeats v031-best, to check that the machine is as fast as it
+# was in the main run.
+CONFIGS["v1incgm-best"] = ("v1gm", "MAX_INCREMENTAL_OUTPUT", 1.0, 1000)
+CONFIGS["v1incgm-e0.2-s32"] = ("v1gm", "MAX_INCREMENTAL_OUTPUT", 0.2, 32)
+CONFIGS["v031check-best"] = ("v031", "MAX_OUTPUT", 1.0, 1000)
 GROUPS = {"main": MAIN, "focal-sweep": FOCAL_SWEEP}
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
