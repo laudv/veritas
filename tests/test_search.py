@@ -91,6 +91,30 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(solutions[2].box()[0], Interval(1, 2))
         self.assertEqual(solutions[3].box()[0], Interval.from_hi(1))
 
+    def test_unconstrained_prune_box_entry_past_trees(self):
+        """The search accepts unconstrained prune box intervals for features
+        that no tree splits on, also past the last feature the trees use.
+        Without derived features such entries change nothing: the same
+        solution in the same number of steps. Searches with derived features
+        need this: the prune box covers the derived features, which the
+        trees may not split on (see test_derived_features.py,
+        test_unconstrained_derived_feature)."""
+        at = AddTree(1, AddTreeType.REGR)
+        t = at.add_tree()
+        t.split(t.root(), 0, 2)
+        t.set_leaf_value(t.left(t.root()), 0, 1.0)
+        t.set_leaf_value(t.right(t.root()), 0, 3.0)
+        for h in (HeuristicType.MAX_OUTPUT, HeuristicType.MAX_INCREMENTAL_OUTPUT):
+            with self.subTest(heuristic=h):
+                s0 = Config(h).get_search(at, [Interval()])
+                s1 = Config(h).get_search(at, [Interval(), Interval(), Interval()])
+                s0.steps(100)
+                s1.steps(100)
+                self.assertTrue(s1.is_optimal())
+                self.assertEqual(s1.get_solution(0).output, 3.0)
+                self.assertEqual(s1.get_solution(0).box(), {0: Interval.from_lo(2)})
+                self.assertEqual(s1.stats.num_steps, s0.stats.num_steps)
+
     def test_img1_max(self):
         img, X, y, _, _ = get_img_data()
 

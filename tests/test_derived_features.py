@@ -411,6 +411,22 @@ class TestDerivedFeaturesSmall(unittest.TestCase):
         self.assertEqual(s0.get_solution(0).output, s1.get_solution(0).output)
         self.assertEqual(s0.stats.num_steps, s1.stats.num_steps)
 
+    def test_unconstrained_derived_feature(self):
+        """The search accepts an unconstrained prune box interval for a
+        derived feature that no tree splits on, also as the last entry of
+        the prune box, e.g. a derived feature whose constraint is switched
+        off: the same search as without the entry."""
+        E = self.stump(0, 5.0, 1.0, 3.0)
+        M = self.stump(0, 2.0, 0.0, 10.0)
+        config = Config(HeuristicType.MAX_INCREMENTAL_OUTPUT)
+        s0 = config.get_search(M, [Interval()], [DerivedFeature(E, 1)])
+        s1 = config.get_search(M, [Interval(), Interval()], [DerivedFeature(E, 1)])
+        s0.steps(100)
+        s1.steps(100)
+        self.assertEqual(s1.get_solution(0).output, s0.get_solution(0).output)
+        self.assertEqual(s1.get_solution(0).box(), s0.get_solution(0).box())
+        self.assertEqual(s1.stats.num_steps, s0.stats.num_steps)
+
     def test_invalid(self):
         E = self.stump(0, 5.0, 1.0, 3.0)
         M = self.stump(1, 2.0, 0.0, 10.0)

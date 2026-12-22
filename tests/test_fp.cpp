@@ -200,6 +200,30 @@ int test_fp_rank_overflow() {
     return result;
 }
 
+// A feature the map never saw (no split, no finite bound) has no splits:
+// every value and interval on it is unconstrained, as for a feature added
+// without values. A prune box may hold such features, e.g. a derived
+// feature that no tree splits on.
+int test_fp_unknown_feature() {
+    FpMap map;
+    map.add(0, 1.0);
+    map.add(2, Interval()); // only infinite ends: not added
+    map.finalize();
+
+    bool result = true
+        && map.transform(1, 5.0) == 0
+        && map.transform(2, Interval()) == IntervalFp()
+        && map.transform(3, Interval()) == IntervalFp()
+        && map.itransform(3, IntervalFp()).lo == Limits<FloatT>::min
+        && map.itransform(3, IntervalFp()).hi == Limits<FloatT>::max
+        // a known feature without values behaves the same
+        && map.transform(0, {-1.0, 0.5}) == IntervalFp::from_hi(1)
+        ;
+
+    std::cout << "test_fp_unknown_feature " << result << std::endl;
+    return result;
+}
+
 int main_fp() {
     int result = 1
         && test_fp()
@@ -207,6 +231,7 @@ int main_fp() {
         && test_fp_with_tree1()
         && test_transform_keeps_node_ids()
         && test_fp_rank_overflow()
+        && test_fp_unknown_feature()
         ;
     return !result;
 }

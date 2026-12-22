@@ -102,11 +102,26 @@ public:
             throw std::runtime_error("FpMap not finalized");
     }
 
+    /**
+     * The sorted split values of a feature. A feature that was never added
+     * (no split and no finite prune-box bound on it, e.g. a prune box entry
+     * `Interval()` past the last feature the trees use) has none, as a
+     * feature that was added without values.
+     */
+    inline const std::vector<FloatT>& feature_splits(FeatId id) const {
+        static const std::vector<FloatT> none;
+        if (id < 0)
+            throw std::runtime_error("invalid feat_id < 0");
+        if (static_cast<size_t>(id) >= splits_.size())
+            return none;
+        return splits_[static_cast<size_t>(id)];
+    }
+
     // invariant: tree.eval(val) == tree_fp.eval(transform(val))
     inline FpT transform(FeatId feat_id, FloatT val) const {
         ensure_finalized();
 
-        const auto& vs = splits_.at(feat_id);
+        const auto& vs = feature_splits(feat_id);
         auto it = std::lower_bound(vs.begin(), vs.end(), val,
                                    std::less_equal<FloatT>());
         // it might be == end()!
@@ -126,7 +141,7 @@ public:
     inline IntervalFp transform(FeatId id, const Interval& ival) const {
         ensure_finalized();
 
-        const auto& vs = splits_.at(id);
+        const auto& vs = feature_splits(id);
         auto it_lo = std::lower_bound(vs.begin(), vs.end(), ival.lo,
                                       std::less_equal<FloatT>());
         auto it_hi = std::upper_bound(it_lo, vs.end(), ival.hi,
@@ -172,7 +187,7 @@ public:
     inline FloatT itransform(FeatId id, FpT valfp) const {
         if (valfp <= 0)
             return Limits<FloatT>::min;
-        const auto& vs = splits_.at(id);
+        const auto& vs = feature_splits(id);
         if (valfp > static_cast<FpT>(vs.size()))
             return Limits<FloatT>::max;
         return vs[valfp-1];
