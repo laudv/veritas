@@ -170,10 +170,22 @@ def convert_xgb_json_tree(at, tree_json, clazz, version, handle_missing=False, n
     # unscaled weight (issue #17). Versions <2 also store leaf values there.
     # https://github.com/dmlc/xgboost/blob/4de866211d5bba706f6b94d1ba4a102fe885c1b9/demo/json-model/json_parser.py#L132
     # Vector leaves (size_leaf_vector > 1, multi_output_tree, hist only):
-    # split_conditions has one entry per node, so the leaf vectors are only in
-    # base_weights, which is scaled for hist.
+    # split_conditions has one entry per node, so it cannot hold the vectors.
+    # Newer versions store them, scaled, in leaf_weights, one row per leaf; a
+    # leaf's right_children entry is its row. XGBoost 3.5 no longer scales the
+    # leaf entries of base_weights. Older versions have only base_weights,
+    # scaled, one row per node.
     if version < 2 or slv == 1:
         leafvals = thresholds
+    leaf_weights = tree_json.get("leaf_weights") if slv > 1 else None
+
+    def set_leaf_vector(i, j):
+        if leaf_weights is not None:
+            row, values = rights[i], leaf_weights
+        else:
+            row, values = i, leafvals
+        for k in range(nlv):
+            t.set_leaf_value(j, k, values[row * nlv + k])
 
     if handle_missing:
         if num_features is None:
@@ -204,8 +216,7 @@ def convert_xgb_json_tree(at, tree_json, clazz, version, handle_missing=False, n
                 if slv == 1:
                     t.set_leaf_value(j, clazz, leafvals[i])
                 else:
-                    for k in range(nlv):
-                        t.set_leaf_value(j, k, leafvals[i * nlv + k])
+                    set_leaf_vector(i, j)
 
         build_subtree(0, t.root())
     else:
@@ -222,9 +233,7 @@ def convert_xgb_json_tree(at, tree_json, clazz, version, handle_missing=False, n
             elif slv == 1:
                 t.set_leaf_value(j, clazz, leafvals[i])
             else:
-                for k in range(nlv):
-                    u = i * nlv + k
-                    t.set_leaf_value(j, k, leafvals[u])
+                set_leaf_vector(i, j)
 
 
 def try_determine_base_score(booster, at, feature_names, seed=472934901, n=1000):

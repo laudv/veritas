@@ -424,8 +424,8 @@ class TestXgbConverters(unittest.TestCase):
     def test_xgb_tree_methods_learning_rate_issue17(self):
         # Leaf values must include the learning rate for every tree_method, task
         # type, and with/without missing-value handling. With tree_method="exact",
-        # `base_weights` is unscaled; vector-leaf trees (multi_output_tree, hist
-        # only) have leaf values only in `base_weights`.
+        # `base_weights` is unscaled. Vector-leaf trees (multi_output_tree, hist
+        # only) are tested in test_xgb_multi_output_tree_learning_rate.
         rng = np.random.default_rng(1)
         X = rng.random((300, 4)).astype(np.float32)
         X_missing = X.copy()
@@ -467,6 +467,39 @@ class TestXgbConverters(unittest.TestCase):
                         Xat = veritas.transform_data_for_missing(Xfit) if handle_missing else Xfit
 
                         self.assertTrue(veritas.test_conversion(at, Xat, ypred_model, single_rel_tol=1e-4))
+
+    @unittest.skipIf(xgb is None or int(xgb.__version__.split(".")[0]) < 2, "needs xgboost>=2")
+    def test_xgb_multi_output_tree_learning_rate(self):
+        # Vector leaves: XGBoost 3.5 stores the unscaled weights in
+        # `base_weights`; the scaled leaf vectors are in `leaf_weights`, indexed
+        # by the leaf's `right_children` entry.
+        rng = np.random.default_rng(2)
+        X = rng.random((400, 5)).astype(np.float32)
+        X_missing = X.copy()
+        X_missing[rng.random(X.shape) < 0.2] = np.nan
+
+        tasks = {
+            "multiclass": (xgb.XGBClassifier, {}, (X[:, 0] * 4).astype(int)),
+            "multitarget": (xgb.XGBRegressor, {}, np.stack([X[:, 0] + X[:, 1], X[:, 2] ** 2, -X[:, 3]], axis=1)),
+        }
+        for task, (cls, kwargs, y) in tasks.items():
+            for handle_missing in [False, True]:
+                with self.subTest(task=task, handle_missing=handle_missing):
+                    Xfit = X_missing if handle_missing else X
+                    model = cls(
+                        tree_method="hist",
+                        multi_strategy="multi_output_tree",
+                        n_estimators=10,
+                        max_depth=4,
+                        learning_rate=0.3,
+                        random_state=42,
+                        **kwargs,
+                    ).fit(Xfit, y)
+                    margins = model.get_booster().predict(xgb.DMatrix(Xfit), output_margin=True)
+
+                    at = veritas.get_addtree(model, handle_missing=handle_missing, silent=True)
+                    Xat = veritas.transform_data_for_missing(Xfit) if handle_missing else Xfit.astype(np.float64)
+                    np.testing.assert_allclose(np.asarray(at.eval(Xat)).reshape(margins.shape), margins, rtol=1e-5, atol=1e-5)
 
 
 @pytest.mark.sklearn
