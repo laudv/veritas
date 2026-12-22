@@ -193,8 +193,11 @@ from .robustness import (
 )
 from .sklearn_converter import (
     SklGbdtAddTreeConverter,
+    SklIsolationForestAddTreeConverter,
     SklRfAddTreeConverter,
     SklTreeAddTreeConverter,
+    isolation_forest_min_path_length,
+    isolation_forest_path_length_norm,
 )
 
 # try: # fails when groot not installed
@@ -211,6 +214,7 @@ add_addtree_converter(LGBMAddTreeConverter())
 add_addtree_converter(SklRfAddTreeConverter())
 add_addtree_converter(SklGbdtAddTreeConverter())
 add_addtree_converter(SklTreeAddTreeConverter())
+add_addtree_converter(SklIsolationForestAddTreeConverter())
 add_addtree_converter(XGBAddTreeConverter())
 
 try:

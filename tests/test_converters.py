@@ -536,6 +536,30 @@ class TestSklearnConverters(unittest.TestCase):
         is_correct = veritas.test_conversion(at, X, ypred_model)
         self.assertTrue(is_correct)
 
+    def test_isolation_forest(self):
+        """The AddTree outputs the mean path length; scikit-learn's score is
+        -2 ** (-E[h] / c(max_samples_)). max_features < 1 indexes the
+        features of each tree through estimators_features_."""
+        rng = np.random.default_rng(1)
+        X = rng.normal(size=(500, 5)).astype(np.float32).astype(np.float64)
+        Xtest = rng.normal(scale=2.0, size=(1000, 5)).astype(np.float32).astype(np.float64)
+        for max_features in (1.0, 0.6):
+            with self.subTest(max_features=max_features):
+                iforest = skensemble.IsolationForest(n_estimators=50, max_features=max_features, random_state=0)
+                iforest.fit(X)
+                at = veritas.get_addtree(iforest, silent=True)
+                self.assertEqual(len(at), 50)
+                mean_length = at.eval(Xtest).ravel()
+                norm = veritas.isolation_forest_path_length_norm(iforest)
+                score = -(2.0 ** (-mean_length / norm))
+                np.testing.assert_allclose(score, iforest.score_samples(Xtest), rtol=1e-12)
+
+                # the threshold on the output of the AddTree for a score
+                threshold = veritas.isolation_forest_min_path_length(iforest, iforest.offset_)
+                inlier = iforest.predict(Xtest) == 1
+                self.assertTrue(np.all((mean_length >= threshold - 1e-9)[inlier]))
+                self.assertTrue(np.all((mean_length < threshold + 1e-9)[~inlier]))
+
     def test_sklearn_rf_regressor_missing(self):
         X, y, _, _ = get_missing_data()
         model = skensemble.RandomForestRegressor(max_depth=3, n_estimators=5, random_state=42)

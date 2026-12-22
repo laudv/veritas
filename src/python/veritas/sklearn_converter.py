@@ -138,6 +138,87 @@ class SklGbdtAddTreeConverter(AddTreeConverter):
         return at
 
 
+class SklIsolationForestAddTreeConverter(AddTreeConverter):
+    """A scikit-learn IsolationForest as an AddTree (type REGR, one leaf
+    value) whose output is the mean path length E[h(x)] over the trees.
+    scikit-learn's anomaly score is a decreasing function of it:
+
+        score_samples(x) = -2 ** (-E[h(x)] / c(max_samples_))
+
+    with c(n) the average path length of an unsuccessful search in a binary
+    search tree of n nodes (`isolation_forest_path_length_norm`). A longer
+    path is a more normal example, so "at least as normal as score s" is the
+    constraint E[h(x)] >= -log2(-s) * c(max_samples_) on the AddTree's
+    output (`isolation_forest_min_path_length`).
+
+    The leaf value of a tree is its leaf's depth plus c(number of training
+    rows in the leaf), as in scikit-learn, divided by the number of trees.
+    """
+
+    def convert(self, ensemble, silent, handle_missing=False):
+        try:
+            from sklearn.ensemble import IsolationForest
+        except ModuleNotFoundError:
+            raise InapplicableAddTreeConverter("no sklearn")
+        if not isinstance(ensemble, IsolationForest):
+            raise InapplicableAddTreeConverter(f"not sklearn isolation forest: {type(ensemble)}")
+        if handle_missing:
+            raise ValueError("handle_missing is not supported for IsolationForest")
+
+        num_trees = len(ensemble.estimators_)
+        num_features = ensemble.n_features_in_
+        # scikit-learn indexes the features of a tree through
+        # estimators_features_ only when max_features is below n_features_in_
+        subsample = ensemble._max_features != num_features
+        at = AddTree(1, AddTreeType.REGR)
+        for estimator, features in zip(ensemble.estimators_, ensemble.estimators_features_):
+            tree = estimator.tree_
+            depths = tree.compute_node_depths()  # the root has depth 1
+            lengths = depths - 1.0 + _average_path_length(tree.n_node_samples)
+            t = at.add_tree()
+            stack = [(0, t.root())]
+            while stack:
+                n, m = stack.pop()
+                if tree.children_left[n] != tree.children_right[n]:
+                    feat_id = int(tree.feature[n])
+                    if subsample:
+                        feat_id = int(features[feat_id])
+                    split_value = np.nextafter(np.float64(tree.threshold[n]), np.float64(np.inf))  # <= splits
+                    t.split(m, feat_id, split_value)
+                    stack.append((tree.children_right[n], t.right(m)))
+                    stack.append((tree.children_left[n], t.left(m)))
+                else:
+                    t.set_leaf_value(m, 0, lengths[n] / num_trees)
+
+        if not silent:
+            print(f"SKLEARN: isolation forest with {num_trees} trees on {num_features} features")
+        return at
+
+
+def _average_path_length(n):
+    """c(n) of scikit-learn's IsolationForest, elementwise: 0 for n <= 1, 1
+    for n = 2, else 2 (ln(n - 1) + Euler's gamma) - 2 (n - 1) / n."""
+    n = np.asarray(n, dtype=np.float64)
+    c = np.where(n == 2, 1.0, 0.0)
+    big = n > 2
+    c[big] = 2.0 * (np.log(n[big] - 1.0) + np.euler_gamma) - 2.0 * (n[big] - 1.0) / n[big]
+    return c
+
+
+def isolation_forest_path_length_norm(iforest):
+    """c(max_samples_): the normalization of the mean path length in
+    scikit-learn's anomaly score."""
+    return float(_average_path_length([iforest.max_samples_])[0])
+
+
+def isolation_forest_min_path_length(iforest, score):
+    """The mean path length E[h(x)] (the output of the converted AddTree) at
+    which `iforest.score_samples(x)` equals `score` (in [-1, 0)). Examples
+    with a longer mean path length have a higher score: they are more
+    normal."""
+    return float(-np.log2(-score) * isolation_forest_path_length_norm(iforest))
+
+
 class SklTreeAddTreeConverter(AddTreeConverter):
     def convert(self, ensemble, silent, handle_missing=False):
         try:
