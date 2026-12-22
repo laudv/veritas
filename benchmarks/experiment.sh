@@ -2,20 +2,19 @@
 # Run an experiment on the remote machine: write its results to fast scratch
 # storage, then copy them to the network store.
 #
-#     benchmarks/robustness/experiment.sh BENCHMARK NAME [options] [-- make_commands options]
+#     benchmarks/experiment.sh BENCHMARK NAME [options] [-- make_commands options]
 #
-# BENCHMARK is robustness or multiclass; NAME names the run's files. Options:
+# BENCHMARK is robustness, multiclass, counterfactuals or optimization; NAME
+# names the run's files. Options:
 #
 #     --jobs N          parallel jobs (default: the number of physical cores)
-#     --results DIR     results folder below BENCHMARK/ (default: results),
-#                       e.g. results/focal for the focal sweep
+#     --results DIR     results folder below BENCHMARK/ (default: results)
 #     --dry-run         write the commands file and stop
 #
 # Everything after -- goes to benchmarks/BENCHMARK/make_commands.py, except
-# --results, which this script sets. Example, the focal sweep:
+# --results, which this script sets. Example, two budgets on two datasets:
 #
-#     benchmarks/robustness/experiment.sh robustness focal --results results/focal \
-#         -- --configs focal-sweep --budgets 0.5,2,10 --datasets mnist,f-mnist,mnist2v6,webspam
+#     benchmarks/experiment.sh robustness pilot -- --budgets 2,10 --datasets mnist,webspam
 #
 # Reads two environment variables, checked before anything runs:
 #
@@ -34,15 +33,15 @@
 # when some jobs failed; remote.sh --pull fetches from there. The copy adds
 # and overwrites files but deletes none, in the store or in scratch. Running
 # the same NAME again resumes: parallel --resume skips the jobs in the
-# joblog. The query benchmark (--queries-ref) reads its reference run from
-# scratch; copy it there from the store first if scratch was cleared.
+# joblog.
 #
 # The jobs run from the repository root, with the versions in build/versions
-# and the models in build/BENCHMARK/models of this checkout.
+# of this checkout, and the models in $PINAC_SCRATCH/models
+# (benchmarks/models.py, run it first).
 set -euo pipefail
 
 usage() {
-    sed -n '2,44p' "$0"
+    sed -n '2,40p' "$0"
     exit 1
 }
 
@@ -56,8 +55,8 @@ BENCH=$1
 NAME=$2
 shift 2
 case $BENCH in
-    robustness | multiclass) ;;
-    *) die "BENCHMARK must be robustness or multiclass, got '$BENCH'" ;;
+    robustness | multiclass | counterfactuals | optimization) ;;
+    *) die "BENCHMARK must be robustness, multiclass, counterfactuals or optimization, got '$BENCH'" ;;
 esac
 case $NAME in
     "" | -* | */*) die "NAME must be a plain name, got '$NAME'" ;;

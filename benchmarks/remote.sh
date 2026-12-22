@@ -1,8 +1,8 @@
 #!/bin/bash
 # Copy the repository to a remote machine and fetch the results, with rsync.
 #
-#     benchmarks/robustness/remote.sh --push [--dry-run]
-#     benchmarks/robustness/remote.sh --pull [--dry-run]
+#     benchmarks/remote.sh --push [--dry-run]
+#     benchmarks/remote.sh --pull [--dry-run]
 #
 # The remote location comes from the environment variable PINAC, an rsync
 # destination of the form [user@]host:path, e.g.
@@ -13,22 +13,22 @@
 #
 #     git clone --recurse-submodules https://github.com/laudv/veritas.git
 #
-# --push  uploads the working tree over that clone: sources, the benchmark
-#         scripts and the prepared models in build/robustness/models and
-#         build/multiclass/models. The .git folders and the submodules in
-#         lib/ stay local: the clone has its own history, from which
+# --push  uploads the working tree over that clone: sources and the
+#         benchmark scripts (the models are trained on the remote with
+#         benchmarks/models.py, in $PINAC_SCRATCH/models). The .git
+#         folders and the submodules in lib/ stay local: the clone has its own history, from which
 #         build_version.sh exports revisions (git fetch there for newer
 #         commits), and its own submodules (git submodule update there if a
 #         commit changes them). Build outputs, virtual environments (venv,
 #         .venv, .nox), the 2021 data and pickles (tests/data,
 #         tests/experiments; already converted) and local files (paper/,
 #         scratch/, .claude/, CLAUDE.md) stay local too.
-# --pull  downloads the results and the job logs of both benchmarks into
-#         build/robustness/results, build/multiclass/results and
-#         build/{robustness,multiclass}/*joblog*.txt. On the remote host they
-#         are read from the folder PINAC_STORE, where experiment.sh copies
-#         them, laid out like build/ (robustness/results,
-#         multiclass/results, joblogs). Set PINAC_STORE here to the same
+# --pull  downloads the results and the job logs of the benchmarks into
+#         build/BENCHMARK/results and build/BENCHMARK/*joblog*.txt, for
+#         BENCHMARK robustness, multiclass, counterfactuals and
+#         optimization. On the remote host they are read from the folder
+#         PINAC_STORE, where experiment.sh copies them, laid out like
+#         build/ (BENCHMARK/results, joblogs). Set PINAC_STORE here to the same
 #         path as on the remote (--pull stops if it is not set), or to
 #         <remote path>/build to pull from the clone.
 #
@@ -76,12 +76,7 @@ case $MODE in
         rsync "${RSYNC_OPTS[@]}" \
             --filter='- .git' \
             --filter='- /lib/' \
-            --filter='+ /build/' \
-            --filter='+ /build/robustness/' \
-            --filter='+ /build/robustness/models/***' \
-            --filter='+ /build/multiclass/' \
-            --filter='+ /build/multiclass/models/***' \
-            --filter='- /build/**' \
+            --filter='- /build/' \
             --filter='- /build_*/' \
             --filter='- /manual_build*/' \
             --filter='- /_skbuild/' \
@@ -116,6 +111,12 @@ case $MODE in
             --filter='+ /multiclass/' \
             --filter='+ /multiclass/results/***' \
             --filter='+ /multiclass/*joblog*.txt' \
+            --filter='+ /counterfactuals/' \
+            --filter='+ /counterfactuals/results/***' \
+            --filter='+ /counterfactuals/*joblog*.txt' \
+            --filter='+ /optimization/' \
+            --filter='+ /optimization/results/***' \
+            --filter='+ /optimization/*joblog*.txt' \
             --filter='- *' \
             "${REMOTE%%:*}:$RESULTS/" "$ROOT/build/"
         ;;

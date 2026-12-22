@@ -1,7 +1,11 @@
-"""Regression benchmark for refactoring: same search, same steps, time?
+"""Refactoring check: same search, same steps, and the time?
 
-Runs a fixed set of searches (models x points x directions x settings), each
-to optimality or a step cap, and writes one CSV row per search. The
+Run it before and after a refactoring that promises the same search. It
+runs locally in minutes, on synthetic data (make_friedman1, no prada), with
+the installed Veritas.
+
+Runs a fixed set of searches (models x points x directions x settings),
+each to optimality or a step cap, and writes one CSV row per search. The
 deterministic columns (steps, solutions, output, status) must not change in
 a refactoring that promises the same search; the time column shows its
 cost. Each search is repeated --repeats times; `time` is the fastest run,
@@ -20,8 +24,8 @@ difference in a deterministic column is reported per row, and the time
 ratio new/old is summarized per heuristic setting.
 
 Usage:
-    python benchmarks/bench_regression.py --out before.csv
-    python benchmarks/bench_regression.py --out after.csv --compare before.csv
+    python benchmarks/refactor_check.py --out before.csv
+    python benchmarks/refactor_check.py --out after.csv --compare before.csv
 """
 
 import argparse

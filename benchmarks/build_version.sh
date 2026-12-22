@@ -2,7 +2,7 @@
 # Build the Python package of a git revision of Veritas into its own folder,
 # so that benchmarks can run against several versions side by side.
 #
-#     benchmarks/robustness/build_version.sh NAME REVISION
+#     benchmarks/build_version.sh NAME REVISION
 #
 # Builds REVISION (a tag, branch or commit, e.g. v0.3.1 or HEAD) in Release
 # mode into build/versions/NAME. Run a benchmark against it with

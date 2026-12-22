@@ -109,7 +109,8 @@
   `LeafIter`; a node-to-sorted-leaf table maps them to the pointer
   structure. Same states in the same order as before (lockstep tests).
 
-  Measured (RF 500 trees depth 8, `bench_time_to_optimal.py`, 6 s timeout):
+  Measured (RF 500 trees depth 8, `bench_time_to_optimal.py`, now part of
+  benchmarks/optimization, 6 s timeout):
   12-20% less time to OUT_OF_MEMORY at radius 0.02, 10-24% more steps per
   6 s at radius 0.2; XGBoost depth 6: up to 21% more steps on the instances
   at ~2 us/step.
@@ -159,8 +160,8 @@
   3.63M steps), and one instance needs 26x the steps to the optimum: the
   residuals of shallow states keep loose bounds, and focal search rarely
   picks them. Useful for best-first search only, by these (proof-like)
-  measurements; re-measure with the find metrics of `bench_find.py` (see
-  below) before restricting it.
+  measurements; re-measure with the anytime metrics of
+  benchmarks/optimization (see below) before restricting it.
 - [x] (Retracted) The RF instances above (radius 0.02) that run
   OUT_OF_MEMORY with focal search (`focal_eps = 0.8`, 3.6M steps) but are
   proven optimal by best-first search in under 120 steps are not a band
@@ -212,14 +213,18 @@
   adversarial example exists), which needs the bound to come down and is
   best-first search's job. The measurements above used proof-like metrics
   (time to optimality, gap between best solution and bound) and so favoured
-  best-first search. `benchmarks/bench_find.py` measures, per setting, the
-  time to the first solution, to the first solution within a tolerance of
-  the true optimum (from a separate best-first run, not the bound), to the
-  first solution crossing a threshold (`pred + frac * (opt - pred)`, and the
-  sign flip for classifiers), and the loss of the best solution at the time
-  budget. Then revisit the defaults (`focal_eps = 0.8`,
-  `max_focal_size = 1000`) and robustness.py's `focal_eps = 0.2`, and
-  whether classifier searches should default to `focal_delta`.
+  best-first search. `bench_find.py` (now part of benchmarks/optimization)
+  measured, per setting, the time to the first solution, to the first
+  solution within a tolerance of the true optimum (from a separate
+  best-first run, not the bound), to the first solution crossing a
+  threshold (`pred + frac * (opt - pred)`, and the sign flip for
+  classifiers), and the loss of the best solution at the time budget.
+  benchmarks/optimization records the improvements of the best solution
+  over time, from which compare.py derives the time to the first solution
+  and to a solution within a tolerance of the best output of all runs. Then
+  revisit the defaults (`focal_eps = 0.8`, `max_focal_size = 1000`) and
+  robustness.py's `focal_eps = 0.2`, and whether classifier searches should
+  default to `focal_delta`.
 
   First results (binary XGBoost classifier, 500 trees, radius 0.3, 6
   instances, 5 s): best-first's first solution is the optimum, after
@@ -245,7 +250,8 @@
   the score only picks one. It is computed once per state (stored in
   `fscore`) and read per visit. The search knows only the ensemble and the
   prune box, no "original input": a score may only use bounds, counts and
-  boxes. Two candidates, to compare against depth with `bench_find.py`:
+  boxes. Two candidates, to compare against depth with
+  benchmarks/optimization:
   - Learned error correction (Explicit Estimation Search style): score
     `f - e * u`, with u the number of unresolved trees and e the average
     bound lost per resolved tree, learned online (from parent vs child `f`
@@ -402,17 +408,25 @@ smallest upper bound ("tightest bound") is not good enough.
 Steps 1-4 in order, one reviewed commit per step that changes the code.
 Step 5 can be done at any time.
 
-- [ ] 1. Test queries: a fixed set, rerun after every change, with both
-  best-first and focal search.
-  - A: the 140 multiclass queries above. Derived-feature trees are useless
-    on sensorless and help a lot on e.g. pendigits 0->5.
-  - B: maximize `f_t`, with `f_t - f_c > 0` for every other class c as
-    constraints: no threshold on the objective.
-  - C: maximize M such that a second model P, which reads M's output, gives
-    a required answer. P is trained on the input features plus M's output.
+- [ ] 1. Test queries, rerun after every change, with both best-first and
+  focal search. No frozen query sets: each benchmark takes the first
+  correctly classified test rows of models trained by benchmarks/models.py.
+  - [x] Multiclass (benchmarks/multiclass, method derived): maximize `f_t`,
+    with `f_t - f_c > 0` for every other class c as derived features: no
+    threshold on the objective. Earlier (formulation A, frozen 140
+    queries): derived-feature trees are useless on sensorless and help a lot
+    on e.g. pendigits 0->5.
+  - [x] Counterfactuals (benchmarks/counterfactuals): flip the binary
+    model's class within delta of x, with an isolation forest as the derived
+    feature that requires x' to be at least as normal as x. Its trees split
+    on the inputs at thresholds of their own, unlike the contrasts of the
+    multiclass queries.
+  - [ ] Record the results of today's code for both.
+  - C (after step 2): maximize M such that a second model P, which reads
+    M's output, gives a required answer. P is trained on the input
+    features plus M's output.
 
-  Done when the results of today's code are recorded (C with a copy of M as
-  a derived feature).
+  Done when the results of today's code are recorded for both.
 - [ ] 2. `objective_feat_id`: M's output becomes a feature that other models
   can read, without a copy of M. The upper end of its interval in a state's
   box caps the state's open score. Without the cap, expanding P's trees has
@@ -425,8 +439,8 @@ Step 5 can be done at any time.
   below the parent's). Too slow to ship, but it shows what a good choice
   could achieve. Compare main trees only with main and derived-feature trees.
 
-  Go if the derived-feature trees clearly save steps on B and C; otherwise
-  stop here.
+  Go if the derived-feature trees clearly save steps on the multiclass,
+  counterfactual and C queries; otherwise stop here.
 - [ ] 4. Learn from the search itself (pseudocosts): after each expansion the
   children's bounds are known, so record how well it worked, and prefer what
   worked well.
